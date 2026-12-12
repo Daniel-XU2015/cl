@@ -1,5 +1,11 @@
 # mycl - native C/C++ compiler (MSVC cl-compatible driver + pure x64/PE backend)
 
+# Signing keys and test certificates (NEVER commit private keys)
+*.pem
+*.pfx
+*.cer
+devsign_*
+
 # Build artifacts
 *.exe
 *.obj
