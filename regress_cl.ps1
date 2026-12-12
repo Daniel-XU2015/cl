@@ -1,0 +1,108 @@
+# regress_cl.ps1 - regression suite for MSVC cl.exe alias compatibility.
+# Run with: powershell -ExecutionPolicy Bypass -File regress_cl.ps1
+$ErrorActionPreference = "SilentlyContinue"
+Set-Location $PSScriptRoot
+$cl = Join-Path $PWD "mycl.exe"
+$script:pass = 0; $script:fail = 0
+function Ok($name, $cond) {
+    if ($cond) { $script:pass++; Write-Output ("[PASS] " + $name) }
+    else { $script:fail++; Write-Output ("[FAIL] " + $name) }
+}
+function Run([string[]]$argv) {
+    $out = & $cl @argv 2>&1 | Out-String
+    $script:lastExit = $LASTEXITCODE
+    return $out
+}
+
+Write-Output "===== cl alias regression ====="
+
+$o = Run @("/?")
+Ok "/? prints help" ($o -match "USAGE: cl")
+$o = Run @("/help")
+Ok "/help prints help" ($o -match "USAGE: cl")
+
+Remove-Item cl_obj.obj -ErrorAction SilentlyContinue
+$o = Run @("/c", "samples/probe/p_constexpr.cpp", "/Fo:cl_obj.obj")
+Ok "/c + /Fo: writes object" ((Test-Path cl_obj.obj) -and $o -match "relocatable object")
+
+Remove-Item cl_out.exe -ErrorAction SilentlyContinue
+$o = Run @("samples/probe/p_constexpr.cpp", "/Fe:cl_out.exe")
+Ok "/Fe: writes exe" ((Test-Path cl_out.exe) -and $o -match "linked")
+
+Remove-Item cl_zs.exe -ErrorAction SilentlyContinue
+$o = Run @("/Zs", "samples/probe/p_constexpr.cpp")
+Ok "/Zs syntax only" (($o -match "syntax OK") -and -not (Test-Path cl_zs.exe))
+
+$o = Run @("/I", "samples", "/D", "TEST=1", "/U", "OLD", "/Zs", "samples/probe/p_constexpr.cpp")
+Ok "/I /D /U accepted" ($o -match "syntax OK")
+
+foreach ($s in @("c++11", "c++17", "c++20", "c++latest", "c11", "c17")) {
+    $o = Run @("/std:$s", "/Zs", "samples/probe/p_constexpr.cpp")
+    Ok "/std:$s" ($o -match "syntax OK")
+}
+
+foreach ($e in @("/EHsc", "/EHa", "/EHs", "/EHs-c-")) {
+    $o = Run @($e, "/Zs", "samples/probe/p_constexpr.cpp")
+    Ok "$e" ($o -match "syntax OK")
+}
+
+foreach ($f in @("/MD", "/MDd", "/MT", "/MTd", "/GS", "/GR", "/GR-", "/GL", "/sdl", "/permissive-", "/utf-8", "/Gy", "/fp:fast", "/arch:AVX2")) {
+    $o = Run @($f, "/Zs", "samples/probe/p_constexpr.cpp")
+    Ok "$f" ($o -match "syntax OK")
+}
+
+foreach ($w in @("/W0", "/W1", "/W2", "/W3", "/W4", "/WX")) {
+    $o = Run @($w, "/Zs", "samples/probe/p_constexpr.cpp")
+    Ok "$w" ($o -match "syntax OK")
+}
+
+foreach ($opt in @("/Od", "/O1", "/O2", "/Ox")) {
+    $o = Run @($opt, "/Zs", "samples/probe/p_constexpr.cpp")
+    Ok "$opt" ($o -match "syntax OK")
+}
+
+$o = Run @("/TP", "/Zs", "samples/probe/p_constexpr.cpp")
+Ok "/TP" ($o -match "syntax OK")
+
+Remove-Item cl_dll.dll -ErrorAction SilentlyContinue
+$o = Run @("/LD", "samples/dll_demo.cpp", "/Fe:cl_dll.dll")
+Ok "/LD writes DLL" ((Test-Path cl_dll.dll) -and $o -match "linked")
+
+Remove-Item cl_dbg.exe -ErrorAction SilentlyContinue
+$o = Run @("/Zi", "/Fd:cl_dbg.pdb", "samples/probe/p_constexpr.cpp", "/Fe:cl_dbg.exe")
+Ok "/Zi /Fd: accepted" ((Test-Path cl_dbg.exe) -and $o -match "linked")
+
+$o = Run @("/analyze", "samples/probe/p_constexpr.cpp")
+Ok "/analyze" ($o -match "syntax OK")
+
+Remove-Item cl_pp.i -ErrorAction SilentlyContinue
+$o = Run @("/P", "samples/probe/p_constexpr.cpp", "/Fi:cl_pp.i")
+Ok "/P preprocess" ($o -match "preprocessed")
+
+Remove-Item cl_mixed.exe -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++latest", "/EHsc", "/W4", "/WX", "/O2", "/MD", "/GS", "/D", "NDEBUG", "samples/v110_vector.cpp", "/Fe:cl_mixed.exe")
+Ok "mixed /std /EHsc /W4 /WX /O2 /MD /GS /D" ((Test-Path cl_mixed.exe) -and $o -match "linked")
+
+# --- prefix interchange ('-' <-> '/') and case-insensitive option names ---
+$o = Run @("-HELP")
+Ok "-HELP (dash prefix, uppercase)" ($o -match "USAGE: cl")
+
+Remove-Item cl_dash.obj -ErrorAction SilentlyContinue
+$o = Run @("-c", "samples/probe/p_constexpr.cpp", "-FO:cl_dash.obj")
+Ok "-c + -FO: (dash prefix, uppercase value key)" ((Test-Path cl_dash.obj) -and $o -match "relocatable object")
+
+$o = Run @("-STD:c++17", "/O2", "/ZS", "samples/probe/p_constexpr.cpp")
+Ok "-STD /O2 /ZS mixed prefix+case" ($o -match "syntax OK")
+
+$o = Run @("/MTD", "/EHSC", "/WX", "/ZS", "samples/probe/p_constexpr.cpp")
+Ok "/MTD /EHSC /WX uppercase" ($o -match "syntax OK")
+
+$o = Run @("/Analyze", "/ZS", "samples/probe/p_constexpr.cpp")
+Ok "/Analyze mixed case" ($o -match "syntax OK")
+
+$o = Run @("-I", "samples", "-D", "TEST=1", "-U", "OLD", "/ZS", "samples/probe/p_constexpr.cpp")
+Ok "-I/-D/-U dash prefix" ($o -match "syntax OK")
+
+Write-Output ("===== RESULT pass=" + $script:pass + " fail=" + $script:fail + " =====")
+if ($script:fail -gt 0) { exit 1 }
+exit 0

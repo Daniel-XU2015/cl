@@ -1,0 +1,2 @@
+auto add(int a, int b) { return a + b; }
+int main() { return add(40, 2); }

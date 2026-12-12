@@ -1,0 +1,44 @@
+# mycl - native C/C++ compiler (MSVC cl-compatible driver + pure x64/PE backend)
+
+# Build artifacts
+*.exe
+*.obj
+*.dll
+*.sys
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.i
+*.ilk
+
+# Generated output / disassembly / intermediates
+*.asm
+*.log
+*.txt
+*.xml
+*.bmp
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+
+# Local test binaries (keep source samples, drop outputs)
+audit/*.exe
+audit/*.asm
+samples/*.exe
+samples/*.obj
+samples/probe/*.exe
+samples/probe/*.log
+
+# ad-hoc debug probes (not part of the deliverable)
+iob_probe.cpp
+samples/dbg_*.c
+samples/dbg_*.cpp
+checksum.txt

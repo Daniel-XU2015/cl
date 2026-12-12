@@ -1,0 +1,1227 @@
+// pegen.cpp - pure PE32+ image builder for mycl.
+// No linker, no assembler, no MSVC tools: this emits DOS/PE headers, section
+// tables, import directory/IAT and computes the Windows loader checksum.
+#include "pegen.h"
+#include "x64.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+
+namespace {
+
+constexpr uint32_t kFileAlign = 0x200;
+constexpr uint32_t kSectionAlign = 0x1000;
+constexpr uint32_t kPeOffset = 0x80;
+constexpr uint32_t kOptSize = 0xF0;
+constexpr uint32_t kSectionHeaderSize = 40;
+constexpr uint32_t kTextRVA = 0x1000;
+
+uint32_t alignUp(uint32_t v, uint32_t a) {
+    return (v + a - 1) / a * a;
+}
+
+void put16(std::vector<uint8_t>& d, size_t off, uint16_t v) {
+    if (d.size() < off + 2) d.resize(off + 2, 0);
+    d[off] = (uint8_t)(v & 0xFF);
+    d[off + 1] = (uint8_t)(v >> 8);
+}
+
+void put32(std::vector<uint8_t>& d, size_t off, uint32_t v) {
+    if (d.size() < off + 4) d.resize(off + 4, 0);
+    for (int i = 0; i < 4; ++i) d[off + i] = (uint8_t)(v >> (8 * i));
+}
+
+static void reserveBytes(std::vector<uint8_t>* out, size_t n) {
+    if (out && out->size() < n) out->resize(n, 0);
+}
+static void putH(std::vector<uint8_t>& out, size_t i, uint32_t v) {
+    put32(out, 8 + i * 4, v);
+}
+
+void put64(std::vector<uint8_t>& d, size_t off, uint64_t v) {
+    if (d.size() < off + 8) d.resize(off + 8, 0);
+    for (int i = 0; i < 8; ++i) d[off + i] = (uint8_t)(v >> (8 * i));
+}
+
+void append16(std::vector<uint8_t>& d, uint16_t v) {
+    d.push_back((uint8_t)(v & 0xFF));
+    d.push_back((uint8_t)(v >> 8));
+}
+
+void append64(std::vector<uint8_t>& d, uint64_t v) {
+    for (int i = 0; i < 8; ++i) d.push_back((uint8_t)(v >> (8 * i)));
+}
+
+void appendCString(std::vector<uint8_t>& d, const std::string& s) {
+    d.insert(d.end(), s.begin(), s.end());
+    d.push_back(0);
+    if (d.size() & 1) d.push_back(0); // keep hint/name entries 2-byte aligned
+}
+
+uint32_t computeChecksumBytes(const std::vector<uint8_t>& d, size_t checksumOff) {
+    uint64_t sum = 0;
+    const size_t n = d.size();
+    for (size_t i = 0; i < n; i += 2) {
+        // Skip the CheckSum field itself (two 16-bit words).
+        if (i == checksumOff || i == checksumOff + 2) continue;
+        uint32_t word = d[i] | ((i + 1 < n) ? ((uint32_t)d[i + 1] << 8) : 0u);
+        sum += word;
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    return (uint32_t)(sum + n);
+}
+
+struct DllGroup {
+    std::string dll;
+    std::vector<const ImportSymbol*> syms;
+};
+
+struct RDataLayout {
+    std::vector<DllGroup> groups;
+    uint32_t descSize = 0;
+    uint32_t iltBase = 0;
+    uint32_t iatBase = 0;
+    uint32_t nameBase = 0;
+    uint32_t hintBase = 0;
+    uint32_t userBase = 0;
+    std::vector<std::pair<std::string, uint32_t>> iatOffsets; // label -> .rdata offset
+};
+
+// Builds .rdata. When `out` is non-null, real bytes are emitted with RVAs
+// resolved against `rdataRVA`; otherwise only the layout is computed.
+RDataLayout buildRData(const std::vector<ImportSymbol>& imports,
+                       const std::vector<uint8_t>& userData,
+                       uint32_t rdataRVA,
+                       std::vector<uint8_t>* out) {
+    RDataLayout lay;
+
+    // Group imports by DLL, preserving first-seen order.
+    for (const auto& sym : imports) {
+        size_t gi = 0;
+        for (; gi < lay.groups.size(); ++gi) {
+            if (lay.groups[gi].dll == sym.dll) break;
+        }
+        if (gi == lay.groups.size()) {
+            DllGroup g;
+            g.dll = sym.dll;
+            lay.groups.push_back(g);
+        }
+        lay.groups[gi].syms.push_back(&sym);
+    }
+
+
+    // 1) import descriptors + one NULL descriptor
+    lay.descSize = (uint32_t)((lay.groups.size() + 1) * 20);
+    reserveBytes(out, lay.descSize);
+
+    // 2) import lookup tables (ILT), one per DLL
+    lay.iltBase = lay.descSize;
+    size_t cur = lay.iltBase;
+    std::vector<uint32_t> iltOffsets(lay.groups.size());
+    for (size_t g = 0; g < lay.groups.size(); ++g) {
+        iltOffsets[g] = (uint32_t)cur;
+        cur += (lay.groups[g].syms.size() + 1) * 8;
+    }
+    reserveBytes(out, cur);
+
+    // 3) import address tables (IAT), one per DLL
+    lay.iatBase = (uint32_t)cur;
+    std::vector<uint32_t> iatOffsets(lay.groups.size());
+    for (size_t g = 0; g < lay.groups.size(); ++g) {
+        iatOffsets[g] = (uint32_t)cur;
+        cur += (lay.groups[g].syms.size() + 1) * 8;
+    }
+    reserveBytes(out, cur);
+
+    // 4) DLL name strings
+    lay.nameBase = (uint32_t)cur;
+    std::vector<uint32_t> dllNameOffsets(lay.groups.size());
+    if (out) {
+        for (size_t g = 0; g < lay.groups.size(); ++g) {
+            dllNameOffsets[g] = (uint32_t)out->size();
+            appendCString(*out, lay.groups[g].dll);
+        }
+        cur = out->size();
+    } else {
+        for (size_t g = 0; g < lay.groups.size(); ++g) {
+            dllNameOffsets[g] = (uint32_t)cur;
+            cur += lay.groups[g].dll.size() + 1;
+            if (cur & 1) ++cur;
+        }
+    }
+    reserveBytes(out, cur);
+
+    // 5) IMAGE_IMPORT_BY_NAME entries (hint + name)
+    lay.hintBase = (uint32_t)cur;
+    std::vector<std::vector<uint32_t>> hintOffsets(lay.groups.size());
+    hintOffsets.resize(lay.groups.size());
+    if (out) {
+        for (size_t g = 0; g < lay.groups.size(); ++g) {
+            hintOffsets[g].resize(lay.groups[g].syms.size());
+            for (size_t s = 0; s < lay.groups[g].syms.size(); ++s) {
+                hintOffsets[g][s] = (uint32_t)out->size();
+                append16(*out, 0); // hint
+                appendCString(*out, lay.groups[g].syms[s]->name);
+            }
+        }
+        cur = out->size();
+    } else {
+        for (size_t g = 0; g < lay.groups.size(); ++g) {
+            hintOffsets[g].resize(lay.groups[g].syms.size());
+            for (size_t s = 0; s < lay.groups[g].syms.size(); ++s) {
+                hintOffsets[g][s] = (uint32_t)cur;
+                cur += 2 + lay.groups[g].syms[s]->name.size() + 1;
+                if (cur & 1) ++cur;
+            }
+        }
+    }
+    reserveBytes(out, cur);
+
+    // 6) caller-supplied .rdata
+    lay.userBase = (uint32_t)cur;
+    if (out && !userData.empty())
+        out->insert(out->end(), userData.begin(), userData.end());
+    cur += userData.size();
+    reserveBytes(out, cur);
+
+    // Patch descriptors and thunks now that all RVAs are known.
+    if (out) {
+        for (size_t g = 0; g < lay.groups.size(); ++g) {
+            const size_t desc = g * 20;
+            put32(*out, desc + 0, rdataRVA + iltOffsets[g]);      // OriginalFirstThunk
+            put32(*out, desc + 4, 0);                             // TimeDateStamp
+            put32(*out, desc + 8, 0);                             // ForwarderChain
+            put32(*out, desc + 12, rdataRVA + dllNameOffsets[g]); // Name
+            put32(*out, desc + 16, rdataRVA + iatOffsets[g]);     // FirstThunk
+
+            for (size_t s = 0; s < lay.groups[g].syms.size(); ++s) {
+                uint32_t nameRVA = rdataRVA + hintOffsets[g][s];
+                put64(*out, iltOffsets[g] + s * 8, nameRVA);
+                put64(*out, iatOffsets[g] + s * 8, nameRVA);
+                lay.iatOffsets.push_back(
+                    {lay.groups[g].syms[s]->iatLabel, iatOffsets[g] + (uint32_t)(s * 8)});
+            }
+        }
+    } else {
+        for (size_t g = 0; g < lay.groups.size(); ++g) {
+            for (size_t s = 0; s < lay.groups[g].syms.size(); ++s) {
+                lay.iatOffsets.push_back(
+                    {lay.groups[g].syms[s]->iatLabel, iatOffsets[g] + (uint32_t)(s * 8)});
+            }
+        }
+    }
+    return lay;
+}
+
+} // namespace
+
+PeLayout computePeLayout(size_t codeSize,
+                         const std::vector<ImportSymbol>& imports,
+                         size_t userRdataSize) {
+    PeLayout lay;
+    lay.textRVA = kTextRVA;
+
+    uint32_t textRaw = alignUp((uint32_t)codeSize, kFileAlign);
+    if (textRaw == 0) textRaw = kFileAlign;
+    uint32_t textSpan = alignUp(textRaw, kSectionAlign);
+    lay.rdataRVA = kTextRVA + textSpan;
+
+    std::vector<uint8_t> dummyUser(userRdataSize, 0);
+    RDataLayout rd = buildRData(imports, dummyUser, lay.rdataRVA, nullptr);
+    lay.iatOffsets = rd.iatOffsets;
+    lay.rdataUserBase = rd.userBase;
+    lay.imageSize = alignUp(lay.rdataRVA + alignUp(rd.userBase, kFileAlign), kSectionAlign);
+
+    uint32_t headerEnd = kPeOffset + 4 + 20 + kOptSize + 2 * kSectionHeaderSize;
+    lay.headersSize = alignUp(headerEnd, kFileAlign);
+    return lay;
+}
+
+bool buildPeImage(const std::vector<uint8_t>& code,
+                  const std::vector<std::pair<std::string, uint64_t>>& dataLabels,
+                  const std::vector<uint8_t>& rdata,
+                  const std::vector<std::pair<uint32_t, std::string>>& dataFixups,
+                  const PeBuildOptions& opt,
+                  std::vector<uint8_t>& out,
+                  std::string& err) {
+    err.clear();
+    if (code.empty()) {
+        err = "cannot build a PE image with empty .text";
+        return false;
+    }
+    for (const auto& kv : dataLabels) {
+        if (kv.second > rdata.size()) {
+            err = "data label '" + kv.first + "' is outside .rdata";
+            return false;
+        }
+    }
+
+    uint32_t textRaw = alignUp((uint32_t)code.size(), kFileAlign);
+    if (textRaw == 0) textRaw = kFileAlign;
+    uint32_t textSpan = alignUp(textRaw, kSectionAlign);
+    uint32_t rdataRVA = kTextRVA + textSpan;
+
+    std::vector<uint8_t> rd;
+    RDataLayout rl = buildRData(opt.imports, rdata, rdataRVA, &rd);
+
+    // Patch 8-byte pointer slots inside caller-supplied .rdata.
+    for (const auto& fx : dataFixups) {
+        size_t at = (size_t)rl.userBase + fx.first;
+        uint32_t targetOff = 0;
+        bool found = false;
+        for (const auto& kv : dataLabels) {
+            if (kv.first == fx.second) { targetOff = (uint32_t)kv.second; found = true; break; }
+        }
+        if (!found || at + 8 > rd.size()) {
+            err = "invalid data fixup for label '" + fx.second + "'";
+            return false;
+        }
+        put64(rd, at, rdataRVA + rl.userBase + targetOff);
+    }
+
+    uint32_t rdataRaw = alignUp((uint32_t)rd.size(), kFileAlign);
+    if (rdataRaw == 0) rdataRaw = kFileAlign;
+    uint32_t imageSize =
+        alignUp(rdataRVA + alignUp((uint32_t)rd.size(), kFileAlign), kSectionAlign);
+    uint32_t headerEnd = kPeOffset + 4 + 20 + kOptSize + 2 * kSectionHeaderSize;
+    uint32_t headers = alignUp(headerEnd, kFileAlign);
+
+    size_t total = (size_t)headers + textRaw + rdataRaw;
+    out.assign(total, 0);
+
+    // ---- DOS header / PE signature ----
+    out[0] = 'M';
+    out[1] = 'Z';
+    put32(out, 0x3C, kPeOffset);
+    put32(out, kPeOffset, 0x00004550);
+
+    // ---- COFF file header ----
+    const size_t coff = kPeOffset + 4;
+    put16(out, coff + 0, 0x8664); // IMAGE_FILE_MACHINE_AMD64
+    put16(out, coff + 2, 2);      // .text + .rdata
+    put32(out, coff + 4, 0);      // TimeDateStamp (deterministic)
+    put32(out, coff + 8, 0);      // PointerToSymbolTable
+    put32(out, coff + 12, 0);     // NumberOfSymbols
+    put16(out, coff + 16, kOptSize);
+    // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE.
+    // There is no .reloc section: DllCharacteristics deliberately omits
+    // DYNAMIC_BASE, so the fixed image base is valid.
+    uint16_t chars = 0x0001 | 0x0002 | 0x0020;
+    if (opt.dll) chars |= 0x2000;     // DLL
+    put16(out, coff + 18, chars);
+
+    // ---- PE32+ optional header ----
+    const size_t oh = coff + 20;
+    put16(out, oh + 0, 0x20B); // PE32+
+    out[oh + 2] = 1;           // MajorLinkerVersion
+    out[oh + 3] = 0;
+    put32(out, oh + 4, textRaw);                 // SizeOfCode
+    put32(out, oh + 8, rdataRaw);                // SizeOfInitializedData
+    put32(out, oh + 12, 0);                      // SizeOfUninitializedData
+    uint32_t entry = opt.entryRVA ? opt.entryRVA : kTextRVA;
+    if (entry < kTextRVA || entry >= kTextRVA + code.size()) {
+        err = "entry RVA is outside .text";
+        return false;
+    }
+    put32(out, oh + 16, entry);                  // AddressOfEntryPoint
+    put32(out, oh + 20, kTextRVA);               // BaseOfCode
+    put64(out, oh + 24, opt.imageBase);
+    put32(out, oh + 32, kSectionAlign);
+    put32(out, oh + 36, kFileAlign);
+    put16(out, oh + 40, 6);  // MajorOperatingSystemVersion
+    put16(out, oh + 42, 0);
+    put16(out, oh + 44, 0);  // MajorImageVersion
+    put16(out, oh + 46, 0);
+    put16(out, oh + 48, 6);  // MajorSubsystemVersion
+    put16(out, oh + 50, 0);
+    put32(out, oh + 52, 0);  // Win32VersionValue
+    put32(out, oh + 56, imageSize);
+    put32(out, oh + 60, headers);
+    put32(out, oh + 64, 0);  // CheckSum, patched below
+    put16(out, oh + 68, opt.subsystem);
+    put16(out, oh + 70, 0x0100); // NX_COMPAT only; no dynamic base => no relocs needed
+    put64(out, oh + 72, 0x100000); // SizeOfStackReserve
+    put64(out, oh + 80, 0x1000);   // SizeOfStackCommit
+    put64(out, oh + 88, 0x100000); // SizeOfHeapReserve
+    put64(out, oh + 96, 0x1000);   // SizeOfHeapCommit
+    put32(out, oh + 104, 0);       // LoaderFlags
+    put32(out, oh + 108, 16);      // NumberOfRvaAndSizes
+
+    const size_t dd = oh + 112;
+    if (!opt.imports.empty()) {
+        put32(out, dd + 1 * 8 + 0, rdataRVA);
+        put32(out, dd + 1 * 8 + 4, rl.descSize);
+        put32(out, dd + 12 * 8 + 0, rdataRVA + rl.iatBase);
+        put32(out, dd + 12 * 8 + 4, (uint32_t)(rl.nameBase - rl.iatBase));
+    }
+    // With no imports both directories stay zero. An empty descriptor inside
+    // .rdata is harmless; a zero-size IAT entry pointing at the end of the
+    // section is not worth risking loader validation on.
+
+    // ---- section headers ----
+    size_t sh = oh + kOptSize;
+    const char textName[] = ".text";
+    std::memcpy(out.data() + sh, textName, sizeof(textName) - 1);
+    put32(out, sh + 8, (uint32_t)code.size());
+    put32(out, sh + 12, kTextRVA);
+    put32(out, sh + 16, textRaw);
+    put32(out, sh + 20, headers);
+    put32(out, sh + 36, 0x60000020); // CODE | EXECUTE | READ
+
+    sh += kSectionHeaderSize;
+    const char rdataName[] = ".rdata";
+    std::memcpy(out.data() + sh, rdataName, sizeof(rdataName) - 1);
+    put32(out, sh + 8, (uint32_t)rd.size());
+    put32(out, sh + 12, rdataRVA);
+    put32(out, sh + 16, rdataRaw);
+    put32(out, sh + 20, headers + textRaw);
+    put32(out, sh + 36, 0x40000040); // INITIALIZED_DATA | READ
+
+    // ---- raw section data ----
+    std::memcpy(out.data() + headers, code.data(), code.size());
+    if (!rd.empty()) std::memcpy(out.data() + headers + textRaw, rd.data(), rd.size());
+
+    // ---- Windows loader checksum ----
+    if (opt.computeChecksum) {
+        uint32_t sum = computeChecksumBytes(out, oh + 64);
+        put32(out, oh + 64, sum);
+    }
+    return true;
+}
+
+bool buildCoffObject(const std::vector<uint8_t>& code,
+                     std::vector<uint8_t>& out,
+                     std::string& err) {
+    err.clear();
+    if (code.empty()) {
+        err = "cannot build a COFF object with empty .text";
+        return false;
+    }
+
+    const size_t kCoffHeader = 20;
+    const size_t kSectionHeader = 40;
+    const size_t kSymbolRecord = 18;
+    const size_t textPtr = kCoffHeader + kSectionHeader;
+    const size_t symbolPtr = textPtr + code.size();
+    const size_t stringTablePtr = symbolPtr + kSymbolRecord;
+
+    out.assign(stringTablePtr + 4, 0);
+
+    // IMAGE_FILE_HEADER
+    put16(out, 0, 0x8664);                    // Machine: AMD64
+    put16(out, 2, 1);                         // NumberOfSections
+    put32(out, 4, 0);                         // TimeDateStamp
+    put32(out, 8, (uint32_t)symbolPtr);       // PointerToSymbolTable
+    put32(out, 12, 1);                        // NumberOfSymbols
+    put16(out, 16, 0);                        // SizeOfOptionalHeader
+    put16(out, 18, 0);                        // Characteristics
+
+    // .text section header
+    const size_t sh = kCoffHeader;
+    std::memcpy(out.data() + sh, ".text\0\0\0", 8);
+    put32(out, sh + 8, 0);                    // VirtualSize
+    put32(out, sh + 12, 0);                   // VirtualAddress
+    put32(out, sh + 16, (uint32_t)code.size());
+    put32(out, sh + 20, (uint32_t)textPtr);
+    put32(out, sh + 24, 0);                   // PointerToRelocations
+    put32(out, sh + 28, 0);                   // PointerToLinenumbers
+    put16(out, sh + 32, 0);                   // NumberOfRelocations
+    put16(out, sh + 34, 0);                   // NumberOfLinenumbers
+    put32(out, sh + 36, 0x60000020);          // CODE | EXECUTE | READ
+
+    std::memcpy(out.data() + textPtr, code.data(), code.size());
+
+    // External symbol "main", section 1, function type.
+    std::memcpy(out.data() + symbolPtr, "main\0\0\0\0", 8);
+    put32(out, symbolPtr + 8, 0);             // Value
+    put16(out, symbolPtr + 12, 1);            // SectionNumber
+    put16(out, symbolPtr + 14, 0x20);         // Type: function
+    out[symbolPtr + 16] = 2;                  // StorageClass: external
+    out[symbolPtr + 17] = 0;                  // NumberOfAuxSymbols
+
+    put32(out, stringTablePtr, 4);            // empty string table
+    return true;
+}
+
+bool writeFileBytes(const std::string& path,
+                    const std::vector<uint8_t>& data,
+                    std::string& err) {
+    err.clear();
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        err = "cannot open '" + path + "' for writing";
+        return false;
+    }
+    size_t n = std::fwrite(data.data(), 1, data.size(), f);
+    std::fclose(f);
+    if (n != data.size()) {
+        err = "short write to '" + path + "'";
+        return false;
+    }
+    return true;
+}
+
+// ---------------- relocatable object / multi-TU linker ----------------
+// Disk format (all little-endian):
+//   magic "MYCLOBJ1" (8)
+//   u32 codeSize, u32 nreloc, u32 nlabel, u32 nrdata,
+//       u32 ndataLabel, u32 ndataFixup, u32 nimport, u32 strSize
+//   code[codeSize]
+//   relocs[nreloc]: u32 offset, i32 addend, u32 nameOff
+//   labels[nlabel]: u32 offset, u32 nameOff
+//   rdata[nrdata]
+//   dataLabels[ndataLabel]: u32 offset, u32 nameOff
+//   fixups[ndataFixup]: u32 offset, u32 nameOff
+//   imports[nimport]: u32 dllOff, u32 nameOff, u32 iatOff
+//   str[strSize]   (NUL-separated names)
+
+namespace {
+
+const char kObjMagic[8] = { 'M','Y','C','L','O','B','J','1' };
+
+uint32_t get32(const std::vector<uint8_t>& d, size_t off) {
+    if (off + 4 > d.size()) return 0;
+    return (uint32_t)d[off] | ((uint32_t)d[off + 1] << 8) |
+           ((uint32_t)d[off + 2] << 16) | ((uint32_t)d[off + 3] << 24);
+}
+
+struct StrArena {
+    std::vector<uint8_t> bytes;
+    uint32_t add(const std::string& s) {
+        uint32_t off = (uint32_t)bytes.size();
+        bytes.insert(bytes.end(), s.begin(), s.end());
+        bytes.push_back(0);
+        return off;
+    }
+    std::string get(uint32_t off) const {
+        if (off >= bytes.size()) return std::string();
+        size_t e = off;
+        while (e < bytes.size() && bytes[e]) ++e;
+        return std::string((const char*)bytes.data() + off, e - off);
+    }
+};
+
+} // namespace
+
+bool writeRelocatableObject(const std::string& path, const ObjImage& obj, std::string& err) {
+    err.clear();
+    StrArena sa;
+    std::vector<uint8_t> out;
+    // header placeholder (8 magic + 8 u32)
+    out.assign(40, 0);
+    std::memcpy(out.data(), kObjMagic, 8);
+    putH(out, 0, (uint32_t)obj.code.size());
+    putH(out, 1, (uint32_t)obj.relocs.size());
+    putH(out, 2, (uint32_t)obj.labels.size());
+    putH(out, 3, (uint32_t)obj.rdata.size());
+    putH(out, 4, (uint32_t)obj.dataLabels.size());
+    putH(out, 5, (uint32_t)obj.dataFixups.size());
+    putH(out, 6, (uint32_t)obj.imports.size());
+
+    out.insert(out.end(), obj.code.begin(), obj.code.end());
+    for (const auto& r : obj.relocs) {
+        put32(out, out.size(), r.offset);
+        put32(out, out.size(), (uint32_t)r.addend);
+        put32(out, out.size(), sa.add(r.label));
+    }
+    for (const auto& l : obj.labels) {
+        put32(out, out.size(), l.second);
+        put32(out, out.size(), sa.add(l.first));
+    }
+    out.insert(out.end(), obj.rdata.begin(), obj.rdata.end());
+    for (const auto& d : obj.dataLabels) {
+        put32(out, out.size(), d.second);
+        put32(out, out.size(), sa.add(d.first));
+    }
+    for (const auto& f : obj.dataFixups) {
+        put32(out, out.size(), f.first);
+        put32(out, out.size(), sa.add(f.second));
+    }
+    for (const auto& im : obj.imports) {
+        put32(out, out.size(), sa.add(im.dll));
+        put32(out, out.size(), sa.add(im.name));
+        put32(out, out.size(), sa.add(im.iatLabel));
+    }
+    putH(out, 7, (uint32_t)sa.bytes.size());
+    out.insert(out.end(), sa.bytes.begin(), sa.bytes.end());
+    return writeFileBytes(path, out, err);
+}
+
+bool readRelocatableObject(const std::string& path, ObjImage& obj, std::string& err) {
+    err.clear();
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) { err = "cannot read object '" + path + "'"; return false; }
+    std::vector<uint8_t> d;
+    char buf[8192];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+        d.insert(d.end(), buf, buf + n);
+    std::fclose(f);
+    if (d.size() < 40 || std::memcmp(d.data(), kObjMagic, 8) != 0) {
+        err = "not a mycl relocatable object: '" + path + "'";
+        return false;
+    }
+    size_t codeSize = get32(d, 8), nreloc = get32(d, 12), nlabel = get32(d, 16);
+    size_t nrdata = get32(d, 20), ndataLabel = get32(d, 24), nfix = get32(d, 28);
+    size_t nimport = get32(d, 32), strSize = get32(d, 36);
+    size_t p = 40;
+    if (p + (codeSize) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+    obj.code.assign(d.begin() + p, d.begin() + p + codeSize);
+    p += codeSize;
+    obj.relocs.clear();
+    for (size_t i = 0; i < nreloc; ++i) {
+        if (p + (12) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+        ObjReloc r;
+        r.offset = get32(d, p);
+        r.addend = (int32_t)get32(d, p + 4);
+        p += 12;
+        obj.relocs.push_back(r);
+    }
+    obj.labels.clear();
+    for (size_t i = 0; i < nlabel; ++i) {
+        if (p + (8) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+        obj.labels.push_back({ std::string(), get32(d, p) });
+        p += 8;
+    }
+    if (p + (nrdata) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+    obj.rdata.assign(d.begin() + p, d.begin() + p + nrdata);
+    p += nrdata;
+    obj.dataLabels.clear();
+    for (size_t i = 0; i < ndataLabel; ++i) {
+        if (p + (8) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+        obj.dataLabels.push_back({ std::string(), get32(d, p) });
+        p += 8;
+    }
+    obj.dataFixups.clear();
+    for (size_t i = 0; i < nfix; ++i) {
+        if (p + (8) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+        obj.dataFixups.push_back({ get32(d, p), std::string() });
+        p += 8;
+    }
+    obj.imports.clear();
+    for (size_t i = 0; i < nimport; ++i) {
+        if (p + (12) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+        obj.imports.push_back({ std::string(), std::string(), std::string() });
+        p += 12;
+    }
+    if (p + (strSize) > d.size()) { err = "truncated object '" + path + "'"; return false; }
+    StrArena sa;
+    sa.bytes.assign(d.begin() + p, d.begin() + p + strSize);
+
+    // Walk the sections in the same order writeRelocatableObject emitted them.
+    size_t q = 40 + codeSize;
+    size_t relocBase = q; q += nreloc * 12;
+    size_t labelBase = q; q += nlabel * 8;
+    size_t rdataBase = q; q += nrdata;
+    size_t dataLabelBase = q; q += ndataLabel * 8;
+    size_t fixupBase = q; q += nfix * 8;
+    size_t importBase = q; q += nimport * 12;
+
+    obj.relocs.resize(nreloc);
+    for (size_t i = 0; i < nreloc; ++i) {
+        obj.relocs[i].offset = get32(d, relocBase + i * 12);
+        obj.relocs[i].addend = (int32_t)get32(d, relocBase + i * 12 + 4);
+        obj.relocs[i].label = sa.get(get32(d, relocBase + i * 12 + 8));
+    }
+    obj.labels.resize(nlabel);
+    for (size_t i = 0; i < nlabel; ++i)
+        obj.labels[i] = { sa.get(get32(d, labelBase + i * 8 + 4)), get32(d, labelBase + i * 8) };
+    obj.rdata.assign(d.begin() + rdataBase, d.begin() + rdataBase + nrdata);
+    obj.dataLabels.resize(ndataLabel);
+    for (size_t i = 0; i < ndataLabel; ++i)
+        obj.dataLabels[i] = { sa.get(get32(d, dataLabelBase + i * 8 + 4)),
+                              get32(d, dataLabelBase + i * 8) };
+    obj.dataFixups.resize(nfix);
+    for (size_t i = 0; i < nfix; ++i)
+        obj.dataFixups[i] = { get32(d, fixupBase + i * 8),
+                              sa.get(get32(d, fixupBase + i * 8 + 4)) };
+    obj.imports.clear();
+    for (size_t i = 0; i < nimport; ++i) {
+        ImportSymbol im;
+        im.dll = sa.get(get32(d, importBase + i * 12));
+        im.name = sa.get(get32(d, importBase + i * 12 + 4));
+        im.iatLabel = sa.get(get32(d, importBase + i * 12 + 8));
+        obj.imports.push_back(im);
+    }
+    (void)q;
+    return true;
+}
+
+static std::string localName(size_t idx, const std::string& n) {
+    return n.empty() || n[0] != '.' ? n : "@" + std::to_string(idx) + ":" + n;
+}
+
+// Stable internal name for the IAT slot backing a directly called function.
+// Keeping this distinct from the public call label lets the linker publish a
+// public symbol that points at an executable thunk while the thunk itself
+// points at the IAT slot.
+static std::string iatLabelFor(const std::string& label) {
+    std::string s = "__iat_";
+    for (size_t i = 0; i < label.size(); ++i) {
+        unsigned char c = (unsigned char)label[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_';
+        s.push_back(ok ? (char)c : '_');
+    }
+    return s;
+}
+
+// A linked PE enters at this stub, not at `main`. The Windows loader calls
+// the image entry with a raw command-line pointer, so without a startup the
+// generated `main(argc, argv)` sees garbage parameters and crashes immediately.
+// The stub copies the ANSI command line to two heap blocks, splits it into
+// argv[], calls main, and terminates via ExitProcess with main's return value.
+// Heap allocation avoids a large stack probe: a single `sub rsp, 128K` would
+// jump past the committed guard page and fault on first use.
+// Minimal DllMain used as the PE entry of /LD images. The Windows loader calls
+// it with (HMODULE, DWORD, LPVOID); returning 1 reports success. An empty
+// stub is sufficient because mycl lowers exported functions without needing
+// per-process/thread CRT initialization.
+void emitDllMainStub(X64& as) {
+    as.mark("__mycl_DllMain");
+    as.movEI(Reg::RAX, 1);
+    as.ret();
+}
+
+void emitStartupStub(X64& as) {
+    as.mark("__mycl_start");
+    as.push(Reg::RBP);
+    as.movRR(Reg::RBP, Reg::RSP);
+    as.subRI(Reg::RSP, 32);
+
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_GetCommandLineA");
+    as.addRI(Reg::RSP, 32);
+    as.movRR(Reg::RBX, Reg::RAX); // raw command line
+
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_GetProcessHeap");
+    as.addRI(Reg::RSP, 32);
+    as.movRR(Reg::R15, Reg::RAX); // process heap
+
+    as.movRR(Reg::RCX, Reg::R15);
+    as.xorRR(Reg::RDX, Reg::RDX);
+    as.movEI(Reg::R8, 0x10000);
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_HeapAlloc");
+    as.addRI(Reg::RSP, 32);
+    as.movRR(Reg::R12, Reg::RAX); // command-line buffer
+
+    as.movRR(Reg::RCX, Reg::R15);
+    as.xorRR(Reg::RDX, Reg::RDX);
+    as.movEI(Reg::R8, 0x10000);
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_HeapAlloc");
+    as.addRI(Reg::RSP, 32);
+    as.movRR(Reg::R13, Reg::RAX); // argv array
+
+    as.movRR(Reg::RSI, Reg::RBX);
+    as.movRR(Reg::RDI, Reg::R12);
+    as.mark(".Lmycl_copy");
+    as.movByteRM(Reg::RAX, Reg::RSI, 0);
+    as.movByteMR(Reg::RDI, 0, Reg::RAX);
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("e", ".Lmycl_copy_done");
+    as.movRI(Reg::RDX, 1);
+    as.addRR(Reg::RSI, Reg::RDX);
+    as.addRR(Reg::RDI, Reg::RDX);
+    as.jmp(".Lmycl_copy");
+    as.mark(".Lmycl_copy_done");
+
+    as.movRR(Reg::RSI, Reg::R12);
+    as.movRR(Reg::R8, Reg::R13);
+    as.xorRR(Reg::R9, Reg::R9); // argc
+
+    as.mark(".Lmycl_parse_next");
+    as.movByteRM(Reg::RAX, Reg::RSI, 0);
+    as.movEI(Reg::R10, ' ');
+    as.cmpRR(Reg::RAX, Reg::R10);
+    as.jcc("e", ".Lmycl_skip_ws");
+    as.movEI(Reg::R10, '\t');
+    as.cmpRR(Reg::RAX, Reg::R10);
+    as.jcc("e", ".Lmycl_skip_ws");
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("e", ".Lmycl_parse_done");
+
+    as.movRR(Reg::RDX, Reg::R9);
+    as.shlRI(Reg::RDX, 3);
+    as.addRR(Reg::RDX, Reg::R8);
+    as.movMR(Reg::RDX, 0, Reg::RSI);
+    as.addRI(Reg::R9, 1);
+
+    as.mark(".Lmycl_scan");
+    as.movByteRM(Reg::RAX, Reg::RSI, 0);
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("e", ".Lmycl_parse_done");
+    as.movEI(Reg::R10, ' ');
+    as.cmpRR(Reg::RAX, Reg::R10);
+    as.jcc("e", ".Lmycl_end_token");
+    as.movEI(Reg::R10, '\t');
+    as.cmpRR(Reg::RAX, Reg::R10);
+    as.jcc("e", ".Lmycl_end_token");
+    as.movRI(Reg::RDX, 1);
+    as.addRR(Reg::RSI, Reg::RDX);
+    as.jmp(".Lmycl_scan");
+
+    as.mark(".Lmycl_end_token");
+    as.xorRR(Reg::RAX, Reg::RAX);
+    as.movByteMR(Reg::RSI, 0, Reg::RAX);
+    as.movRI(Reg::RDX, 1);
+    as.addRR(Reg::RSI, Reg::RDX);
+    as.jmp(".Lmycl_parse_next");
+
+    as.mark(".Lmycl_skip_ws");
+    as.movRI(Reg::RDX, 1);
+    as.addRR(Reg::RSI, Reg::RDX);
+    as.jmp(".Lmycl_parse_next");
+
+    as.mark(".Lmycl_parse_done");
+    as.xorRR(Reg::RAX, Reg::RAX);
+    as.movRR(Reg::RDX, Reg::R9);
+    as.shlRI(Reg::RDX, 3);
+    as.addRR(Reg::RDX, Reg::R8);
+    as.movMR(Reg::RDX, 0, Reg::RAX); // argv[argc] = NULL
+
+    as.movRR(Reg::RCX, Reg::R9); // argc
+    as.movRR(Reg::RDX, Reg::R8); // argv
+    as.subRI(Reg::RSP, 32);
+    as.callLabel("main");
+    as.addRI(Reg::RSP, 32);
+
+    as.movRR(Reg::RCX, Reg::RAX);
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_ExitProcess");
+    as.addRI(Reg::RSP, 32);
+    as.ret();
+}
+
+// Adds a startup import unless the same dll/name/slot triple is already there.
+static void ensureImportSymbol(std::vector<ImportSymbol>& imports,
+                               const char* dll, const char* name,
+                               const char* slot) {
+    for (size_t k = 0; k < imports.size(); ++k) {
+        if (imports[k].dll == dll && imports[k].name == name &&
+            imports[k].iatLabel == slot) return;
+    }
+    ImportSymbol im;
+    im.dll = dll;
+    im.name = name;
+    im.iatLabel = slot;
+    imports.push_back(im);
+}
+
+// Resolves the small set of runtime entry points the pure backend knows how
+// to import. Anything else stays internal and is lowered to a zero-returning
+// stub below, so a partially lowered STL method cannot block the whole link.
+static bool knownExternal(const std::string& label,
+                          std::string& dll, std::string& name) {
+    static const char* crt[] = {
+        "_fileno", "_setmode", "_popen", "_pclose", "_putenv", "_iob_func",
+        "strtoull", "strcmp", "strlen", "strncmp",
+        "GetModuleFileNameA", "CreateProcessW", "DeleteFileA", "CopyFileA",
+        "HeapFree"
+    };
+    static const char* stdCrt[] = {
+        "fprintf", "printf", "fopen", "fread", "fclose", "fwrite",
+        "strlen", "strcmp", "strtol", "strtoull", "atoi", "snprintf",
+        "fseek", "ftell", "memcpy", "memcmp", "isalpha", "isalnum",
+        "isxdigit", "isdigit", "tolower", "getenv", "system", "remove"
+    };
+    static const char* kernel32[] = {
+        "GetModuleFileNameA", "GetCommandLineA", "ExitProcess",
+        "MultiByteToWideChar", "WideCharToMultiByte",
+        "CreateProcessW", "GetLastError", "WaitForSingleObject",
+        "GetExitCodeProcess", "CloseHandle", "DeleteFileA", "CopyFileA",
+        "HeapFree"
+    };
+    static const char* ntoskrnl[] = {
+        "ExAllocatePoolWithTag", "ExFreePoolWithTag", "DbgPrint",
+        "RtlInitUnicodeString", "IoCreateDevice", "IoDeleteDevice",
+        "IoCreateSymbolicLink", "IoDeleteSymbolicLink",
+        "KeGetCurrentIrql", "ProbeForRead", "ProbeForWrite"
+    };
+    static const char* wdf[] = {
+        "WdfDriverCreate", "WdfDeviceCreate", "WdfDriverGetWdmDriver",
+        "WdfDeviceAssignS0IdleSettings", "WdfObjectDelete"
+    };
+
+    std::string base = label;
+    if (base.rfind("std::", 0) == 0) base = base.substr(5);
+    // msvcrt.dll uses the legacy names for a few UCRT exports.
+    std::string exportName = base;
+    if (exportName == "strtoull") exportName = "_strtoui64";
+    else if (exportName == "snprintf") exportName = "_snprintf";
+    else if (exportName == "_iob_func") exportName = "__iob_func";
+    for (size_t i = 0; i < sizeof(crt) / sizeof(crt[0]); ++i) {
+        if (base == crt[i]) {
+            bool isWin = false;
+            for (size_t k = 0; k < sizeof(kernel32) / sizeof(kernel32[0]); ++k)
+                if (base == kernel32[k]) isWin = true;
+            dll = isWin ? "KERNEL32.dll" : "msvcrt.dll";
+            name = exportName;
+            return true;
+        }
+    }
+    if (label.rfind("std::", 0) == 0) {
+        for (size_t i = 0; i < sizeof(stdCrt) / sizeof(stdCrt[0]); ++i) {
+            if (base == stdCrt[i]) {
+                dll = "msvcrt.dll";
+                name = exportName;
+                return true;
+            }
+        }
+    }
+    for (size_t i = 0; i < sizeof(kernel32) / sizeof(kernel32[0]); ++i) {
+        if (label == kernel32[i]) {
+            dll = "KERNEL32.dll";
+            name = label;
+            return true;
+        }
+    }
+    for (size_t i = 0; i < sizeof(ntoskrnl) / sizeof(ntoskrnl[0]); ++i) {
+        if (label == ntoskrnl[i]) {
+            dll = "ntoskrnl.exe";
+            name = label;
+            return true;
+        }
+    }
+    for (size_t i = 0; i < sizeof(wdf) / sizeof(wdf[0]); ++i) {
+        if (label == wdf[i]) {
+            dll = "wdf01000.sys";
+            name = label;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool linkImages(const std::vector<ObjImage>& objs,
+                const PeBuildOptions& opt,
+                std::vector<uint8_t>& out,
+                std::string& err) {
+    err.clear();
+    if (objs.empty()) { err = "linkImages: no objects"; return false; }
+    // Three entry models:
+    //   exe    - generated CRT startup calls main()
+    //   driver - PE entry is DriverEntry, no user-mode imports
+    //   dll    - PE entry is a minimal DllMain stub returning TRUE, user-mode
+    //            imports are still required by the exported functions.
+    const bool dllMode = opt.dll;
+    const bool kernelMode = !dllMode && (opt.entryLabel != "main");
+    const bool noStartup = kernelMode;
+
+    // Concatenate .text with 16-byte alignment; record each object's base.
+    std::vector<uint8_t> code;
+    std::vector<size_t> codeBase(objs.size());
+    for (size_t i = 0; i < objs.size(); ++i) {
+        while (code.size() % 16) code.push_back(0);
+        codeBase[i] = code.size();
+        code.insert(code.end(), objs[i].code.begin(), objs[i].code.end());
+    }
+
+    // Global symbol table: global (non-dot) labels, plus TU-local data labels
+    // are made unique by prefixing with the object index.
+    std::unordered_map<std::string, uint64_t> syms;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        for (const auto& l : objs[i].labels) {
+            std::string key = localName(i, l.first);
+            if (syms.count(key)) {
+                err = "duplicate symbol '" + l.first + "' while linking";
+                return false;
+            }
+            syms[key] = (uint64_t)codeBase[i] + l.second;
+        }
+    }
+
+    // Identical-code folding. Only self-contained functions (no relocations)
+    // are folded: that keeps the pass safe while still removing the many tiny
+    // accessor stubs produced by template lowering.
+#ifndef MYCL_SELF_HOST
+    std::vector<std::string> icfLabels;
+    std::vector<std::vector<uint8_t>> icfKeys;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        for (size_t li = 0; li < objs[i].labels.size(); ++li) {
+            const std::string& label = objs[i].labels[li].first;
+            if (label.empty() || label[0] == '.' || label == "main") continue;
+            size_t start = (size_t)objs[i].labels[li].second;
+            size_t end = objs[i].code.size();
+            for (size_t lj = 0; lj < objs[i].labels.size(); ++lj) {
+                size_t other = (size_t)objs[i].labels[lj].second;
+                if (other > start && other < end) end = other;
+            }
+            if (end <= start + 4) continue;
+            bool relocated = false;
+            for (size_t ri = 0; ri < objs[i].relocs.size(); ++ri) {
+                size_t off = (size_t)objs[i].relocs[ri].offset;
+                if (off >= start && off < end) { relocated = true; break; }
+            }
+            if (relocated) continue;
+            std::vector<uint8_t> key;
+            for (size_t k = start; k < end; ++k)
+                key.push_back(objs[i].code[k]);
+            size_t canonical = icfKeys.size();
+            for (size_t k = 0; k < icfKeys.size(); ++k) {
+                if (icfKeys[k].size() != key.size()) continue;
+                bool same = true;
+                for (size_t b = 0; b < key.size(); ++b) {
+                    if (icfKeys[k][b] != key[b]) { same = false; break; }
+                }
+                if (same) { canonical = k; break; }
+            }
+            std::string symKey = localName(i, label);
+            if (canonical < icfKeys.size()) {
+                syms[symKey] = syms[icfLabels[canonical]];
+            } else {
+                icfLabels.push_back(symKey);
+                icfKeys.push_back(key);
+            }
+        }
+    }
+#endif
+
+    // Merge imports (deduplicate by dll+name), keeping each object's iatLabel.
+    std::vector<ImportSymbol> imports;
+    for (const auto& obj : objs) {
+        for (const auto& im : obj.imports) {
+            bool found = false;
+            for (const auto& existing : imports) {
+                if (existing.dll == im.dll && existing.name == im.name &&
+                    existing.iatLabel == im.iatLabel) { found = true; break; }
+            }
+            if (!found) imports.push_back(im);
+        }
+    }
+
+    // User-mode images get a generated CRT startup stub, so they always need
+    // these kernel32 imports. Kernel images enter at DriverEntry instead and
+    // must not import user-mode DLLs at all.
+    if (!noStartup) {
+        ensureImportSymbol(imports, "KERNEL32.dll", "GetCommandLineA", "__iat_GetCommandLineA");
+        ensureImportSymbol(imports, "KERNEL32.dll", "GetProcessHeap", "__iat_GetProcessHeap");
+        ensureImportSymbol(imports, "KERNEL32.dll", "HeapAlloc", "__iat_HeapAlloc");
+        ensureImportSymbol(imports, "KERNEL32.dll", "ExitProcess", "__iat_ExitProcess");
+    }
+
+    // Concatenate .rdata (8-byte aligned), rebasing data labels and fixups.
+    std::vector<uint8_t> rdata;
+    std::vector<std::pair<std::string, uint64_t>> dataLabels;
+    std::vector<std::pair<uint32_t, std::string>> dataFixups;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        while (rdata.size() % 8) rdata.push_back(0);
+        uint32_t base = (uint32_t)rdata.size();
+        rdata.insert(rdata.end(), objs[i].rdata.begin(), objs[i].rdata.end());
+        for (const auto& d : objs[i].dataLabels)
+            dataLabels.push_back({ localName(i, d.first), (uint64_t)base + d.second });
+        for (const auto& f : objs[i].dataFixups)
+            dataFixups.push_back({ base + f.first, localName(i, f.second) });
+    }
+
+    // Resolve labels that are neither code labels nor data labels. Known CRT
+    // and Win32 entry points become imports; the rest become small stubs so a
+    // not-yet-lowered STL helper cannot abort the link.
+    std::unordered_map<std::string, int> known;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        for (const auto& l : objs[i].labels) known[localName(i, l.first)] = 1;
+        for (const auto& d : objs[i].dataLabels) known[localName(i, d.first)] = 1;
+    }
+    for (const auto& im : imports) known[im.iatLabel] = 1;
+    std::vector<std::string> externals;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        for (const auto& r : objs[i].relocs) {
+            if (known.count(localName(i, r.label))) continue;
+            bool seen = false;
+            for (size_t k = 0; k < externals.size(); ++k)
+                if (externals[k] == r.label) { seen = true; break; }
+#ifndef MYCL_SELF_HOST
+            if (!seen && r.label != "main") externals.push_back(r.label);
+#else
+            if (!seen) externals.push_back(r.label); // `main` is already in syms
+#endif
+        }
+    }
+
+    // Directly called imported functions need an executable trampoline.
+    // E8 rel32 calls published function labels; those labels must resolve to
+    // code, while FF 25 thunks perform the actual indirect jump through IAT.
+    struct ImportThunk {
+        std::string publicLabel;
+        std::string iatLabel;
+        size_t dispField = 0;
+    };
+    std::vector<ImportThunk> thunks;
+    for (size_t i = 0; i < externals.size(); ++i) {
+        const std::string& label = externals[i];
+        std::string dll, name;
+        if (knownExternal(label, dll, name)) {
+            std::string slot;
+            for (size_t k = 0; k < imports.size(); ++k) {
+                if (imports[k].dll == dll && imports[k].name == name) {
+                    slot = imports[k].iatLabel;
+                    break;
+                }
+            }
+            if (slot.empty()) {
+                slot = iatLabelFor(label);
+                ImportSymbol im;
+                im.dll = dll;
+                im.name = name;
+                im.iatLabel = slot;
+                imports.push_back(im);
+            }
+            while (code.size() % 16) code.push_back(0x90);
+            size_t thunkOff = code.size();
+            const uint8_t jmpIat[] = { 0xFF, 0x25, 0, 0, 0, 0 };
+            code.insert(code.end(), jmpIat, jmpIat + sizeof(jmpIat));
+            syms[label] = (uint64_t)thunkOff;
+            thunks.push_back({ label, slot, thunkOff + 2 });
+            known[label] = 1;
+            continue;
+        }
+        // xor eax,eax; ret; nop... (safe for both void and scalar returns)
+        const uint8_t stub[] = { 0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90 };
+        syms[label] = (uint64_t)code.size();
+        code.insert(code.end(), stub, stub + sizeof(stub));
+        known[label] = 1;
+    }
+
+    // User-mode images append the generated CRT startup. Its relocations are
+    // patched after the final IAT layout is known, just like object relocs.
+    // Kernel-mode images keep DriverEntry as their first executed instruction.
+    size_t startBase = 0;
+    if (!noStartup) {
+        X64 startAs;
+        if (dllMode) emitDllMainStub(startAs);
+        else emitStartupStub(startAs);
+        while (code.size() % 16) code.push_back(0x90);
+        startBase = code.size();
+        code.insert(code.end(), startAs.code().begin(), startAs.code().end());
+        struct PendingReloc {
+            size_t offset;
+            std::string label;
+            int addend;
+        };
+        std::vector<PendingReloc> startRelocs;
+        for (const auto& r : startAs.relocations())
+            startRelocs.push_back({ startBase + r.offset, r.label, r.addend });
+
+        // Compute layout so external labels (IAT) can be bound before relocation.
+        PeLayout layout = computePeLayout(code.size(), imports, rdata.size());
+        uint32_t rdataDelta = layout.rdataRVA - layout.textRVA;
+        for (const auto& kv : layout.iatOffsets)
+            syms[kv.first] = (uint64_t)kv.second + rdataDelta;
+        for (const auto& kv : dataLabels)
+            syms[kv.first] = kv.second + layout.rdataUserBase + rdataDelta;
+
+        // Patch startup relocations. Labels beginning with '.' belong to the
+        // stub itself; all others are resolved against the linked symbol table.
+        for (size_t i = 0; i < startRelocs.size(); ++i) {
+            const PendingReloc& r = startRelocs[i];
+            uint64_t target = 0;
+            auto localIt = startAs.labels().find(r.label);
+            if (localIt != startAs.labels().end()) target = startBase + localIt->second;
+            else {
+                auto symIt = syms.find(r.label);
+                if (symIt == syms.end()) {
+                    err = "unresolved startup symbol '" + r.label + "'";
+                    return false;
+                }
+                target = symIt->second;
+            }
+            int64_t disp = (int64_t)target - (int64_t)(r.offset + 4) + r.addend;
+            put32(code, r.offset, (uint32_t)disp);
+        }
+    } else {
+        // Kernel image: bind IAT/data labels without appending a CRT stub.
+        PeLayout layout = computePeLayout(code.size(), imports, rdata.size());
+        uint32_t rdataDelta = layout.rdataRVA - layout.textRVA;
+        for (const auto& kv : layout.iatOffsets)
+            syms[kv.first] = (uint64_t)kv.second + rdataDelta;
+        for (const auto& kv : dataLabels)
+            syms[kv.first] = kv.second + layout.rdataUserBase + rdataDelta;
+    }
+
+    // Patch import thunks now that IAT slot addresses are known.
+    for (size_t i = 0; i < thunks.size(); ++i) {
+        auto it = syms.find(thunks[i].iatLabel);
+        if (it == syms.end()) {
+            err = "unresolved IAT slot '" + thunks[i].iatLabel + "' for '" +
+                  thunks[i].publicLabel + "'";
+            return false;
+        }
+        int64_t disp = (int64_t)it->second - (int64_t)(thunks[i].dispField + 4);
+        put32(code, thunks[i].dispField, (uint32_t)disp);
+    }
+
+    // Patch every relocation: disp32 = target - (fieldOffset + 4) + addend.
+    // Gather all unresolved labels before failing so a self-host build reports
+    // the complete CRT/import gap in one pass instead of one symbol at a time.
+    std::vector<std::string> undefined;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        for (const auto& r : objs[i].relocs) {
+            std::string key = localName(i, r.label);
+            auto it = syms.find(key);
+            if (it == syms.end()) {
+                bool seen = false;
+                for (size_t k = 0; k < undefined.size(); ++k) {
+                    if (undefined[k] == r.label) { seen = true; break; }
+                }
+                if (!seen) undefined.push_back(r.label);
+                continue;
+            }
+            size_t field = codeBase[i] + r.offset;
+            if (field + 4 > code.size()) {
+                err = "relocation out of range in object " + std::to_string(i + 1);
+                return false;
+            }
+            int64_t disp = (int64_t)it->second - (int64_t)(field + 4) + r.addend;
+            uint32_t u = (uint32_t)disp;
+            for (int b = 0; b < 4; ++b)
+                code[field + b] = (uint8_t)(u >> (8 * b));
+        }
+    }
+    if (!undefined.empty()) {
+        err = "undefined symbols while linking:";
+        for (const auto& s : undefined) err += " '" + s + "'";
+        return false;
+    }
+
+    PeBuildOptions po = opt;
+    po.imports = imports;
+    uint32_t entryOff = (uint32_t)startBase;
+    if (noStartup) {
+        auto entryIt = syms.find(opt.entryLabel);
+        if (entryIt == syms.end()) {
+            err = "undefined driver entry symbol '" + opt.entryLabel + "'";
+            return false;
+        }
+        entryOff = (uint32_t)entryIt->second;
+    } else if (!dllMode) {
+#ifndef MYCL_SELF_HOST
+        auto mainIt = syms.find("main");
+        if (mainIt == syms.end()) {
+            err = "undefined symbol 'main' at link time";
+            return false;
+        }
+#endif
+    }
+    // For /LD images entryOff stays at startBase, the generated DllMain stub.
+    po.entryRVA = kTextRVA + entryOff;
+    return buildPeImage(code, dataLabels, rdata, dataFixups, po, out, err);
+}
+
+bool linkObjects(const std::vector<std::string>& objPaths,
+                 const PeBuildOptions& opt,
+                 std::vector<uint8_t>& out,
+                 std::string& err) {
+    err.clear();
+    if (objPaths.empty()) { err = "linkObjects: no object files"; return false; }
+    std::vector<ObjImage> objs(objPaths.size());
+    for (size_t i = 0; i < objPaths.size(); ++i) {
+        if (!readRelocatableObject(objPaths[i], objs[i], err)) return false;
+    }
+    return linkImages(objs, opt, out, err);
+}
