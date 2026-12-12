@@ -16,8 +16,11 @@
 *.asm
 *.log
 *.txt
-*.xml
 *.bmp
+# Note: *.xml is NOT ignored here — WDK/SDK headers ship legitimate .xml
+# companion files (WABIModel.xml, winmeta.xml, ...) that must be tracked.
+# Only stray root-level debug xml is excluded:
+/*.xml
 
 # Python bytecode
 __pycache__/
