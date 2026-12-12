@@ -11,11 +11,10 @@ net session >nul 2>&1
 if errorlevel 1 goto NOADMIN
 
 echo === 1. Check test signing mode ===
-bcdedit /get {current} > "%TEMP%\mycl_bcd.txt" 2>nul
-findstr /i /c:"testsigning           Yes" "%TEMP%\mycl_bcd.txt" >nul
-if not errorlevel 1 goto TS_ON
-findstr /i /c:"testsigning Yes" "%TEMP%\mycl_bcd.txt" >nul
-if not errorlevel 1 goto TS_ON
+set "TS_VAL="
+for /f "tokens=1,2" %%A in ('bcdedit /get {current} 2^>nul ^| findstr /i "testsigning"') do set "TS_VAL=%%B"
+echo [DEBUG] testsigning value = [%TS_VAL%]
+if /i "%TS_VAL%"=="Yes" goto TS_ON
 
 echo [INFO] testsigning is OFF, enabling it now...
 bcdedit /set testsigning on
