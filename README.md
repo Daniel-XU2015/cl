@@ -1,0 +1,221 @@
+# cl — a self-hosted C/C++ compiler with an MSVC-compatible driver
+
+[English](#english) · [中文](#中文)
+
+---
+
+<a name="english"></a>
+## English
+
+**cl** (project name *mycl*) is a from-scratch C/C++ compiler written in C++.
+It ships an `cl.exe`-compatible command-line driver and a **pure native
+x64 / PE / COFF backend** — at runtime it needs **no** `cl.exe`, `gcc`, or
+`clang`. It directly emits machine code, relocatable COFF objects, PE32+
+executables/DLLs and kernel-mode `.sys` images.
+
+> Current version: **1.15.0**. Windows x64 only.
+> This is an educational / experimental compiler: it implements a broad,
+> useful subset of C++ rather than the full standard (see [Language support](#language-support)).
+
+### Highlights
+
+- **No external compiler at runtime.** Own tokenizer, C/C++ front end, x64
+  encoder, PE/COFF writer, linker, and a small CRT/Win32 import layer.
+- **`cl`-compatible driver.** Accepts both `/` and `-` option prefixes,
+  case-insensitive option names, and maps classic MSVC flags
+  (`/c /Fe /Fo /Zs /std /EH /MD /MT /W /O /I /D ...`) to its own backend.
+- **Real C++ subset.** Pointers, arrays, structs/classes, references,
+  templates, lambdas/closures, constructors and overloads, copy/move,
+  `new`/`delete`, `enum class`, virtual dispatch, STL-like containers,
+  structured bindings, concepts and more.
+- **Tooling built in.** Multi-TU linking, `nmake`-style `-make`, PDB/CodeView
+  debug info, `dumpbin`-like PE inspection (`-k` kernel compliance check),
+  WDM/KMDF driver builds, SEH, a fuzzing mode, and a self-hosting loop.
+- **Bundled SDK headers.** The repository includes WDK 10.0.26100.0
+  (`wdm_headers/`) and Windows SDK headers (`windows_headers/`) so driver
+  samples build without a machine-wide SDK install.
+
+### Quick start
+
+```bat
+:: 1. Host bootstrap (needs MSVC cl.exe once, only to build the compiler)
+build.bat
+
+:: 2. Compile a C/C++ file
+mycl.exe samples\native_return.c -o app.exe
+app.exe
+
+:: 3. MSVC-style flags work too
+mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
+
+:: 4. Kernel-mode driver sample
+mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
+mycl.exe -k wdm_minimal.sys        :: compliance check
+```
+
+### Self-hosting
+
+```bat
+:: Compile mycl with itself -> mycl_boot.exe, then iterate to a fixed point
+mycl.exe -make -f Makefile.self self
+mycl.exe -bootstrap -max=2
+```
+
+Generation 1 (the compiler compiled by itself) builds and runs. Reaching a
+verified generation-2 fixed point is **in progress** — see
+[`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the current status and the remaining ABI
+issues being worked on.
+
+### Verification
+
+| Suite | Result |
+|-------|--------|
+| C++ feature audit (49 probes) | 43 pass, 0 build failures, 0 crashes |
+| Functional regression | 28 / 28 |
+| `cl` alias regression | 52 / 52 |
+| Kernel driver compliance (`-k`) | 8 / 8 |
+
+Run them yourself:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File audit\run.ps1
+powershell -ExecutionPolicy Bypass -File regress_full.ps1
+powershell -ExecutionPolicy Bypass -File regress_cl.ps1
+```
+
+### Language support
+
+Supported (subset): scalar types, pointers, one- and multi-dimensional arrays,
+structs/classes, inheritance, references and rvalue references, `constexpr`,
+`decltype`, templates and partial specializations, variadic templates (parsed),
+concepts/`requires`, lambdas and init-capture, constructors / destructor /
+operator overloads, copy and move semantics, `new`/`delete`/`new[]`,
+`enum`/`enum class`, unions, bit-fields, static members, nested classes,
+virtual functions (flow-sensitive dispatch), exception syntax, range-for (over
+containers and raw arrays), `auto`, structured bindings, `typedef`/`using`,
+and STL-like `string`/`vector`/`unordered_map`/`unique_ptr` helpers.
+
+Partially supported / known gaps: full template instantiation for variadic
+packs and fold expressions, delegating and inherited constructors,
+placement `new`, `typeid().name()`, and cross-frame exception unwinding.
+See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
+
+### Repository layout
+
+| Path | Purpose |
+|------|---------|
+| `src/` | Compiler sources (front end, x64 encoder, PE/COFF, driver, tools) |
+| `audit/` | 49 single-feature C++ probes + runner |
+| `samples/` | C/C++ samples, WDM/KMDF driver samples, example Makefile |
+| `regress_*.ps1` | Regression suites |
+| `Makefile.self`, `build.bat` | Host bootstrap and self-hosting build |
+| `wdm_headers/` | WDK 10.0.26100.0 headers (km/shared/um) |
+| `windows_headers/` | Windows SDK headers (um/shared/ucrt) |
+| `AUDIT_GAPS.md` | Capability audit and known limitations |
+
+### License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+<a name="中文"></a>
+## 中文
+
+**cl**（项目名 *mycl*）是一个用 C++ 从零编写的 C/C++ 编译器。它提供兼容
+`cl.exe` 的命令行驱动，以及**纯自研 x64 / PE / COFF 后端**——运行时**不依赖**
+`cl.exe`、`gcc` 或 `clang`，直接生成机器码、可重定位 COFF 对象、PE32+
+可执行程序/DLL 以及内核态 `.sys` 驱动。
+
+> 当前版本 **1.15.0**，仅支持 Windows x64。
+> 这是一个教学/实验性质的编译器：实现了广泛而实用的 C++ 子集，而非完整标准
+> （见 [语言支持](#语言支持-1)）。
+
+### 特性
+
+- **运行时零外部编译器依赖**：自带词法分析、C/C++ 前端、x64 编码器、PE/COFF
+  生成器、链接器，以及精简的 CRT/Win32 导入层。
+- **`cl` 兼容驱动**：`/` 与 `-` 前缀均可、选项名大小写不敏感，并映射经典 MSVC
+  参数（`/c /Fe /Fo /Zs /std /EH /MD /MT /W /O /I /D` 等）。
+- **真实可用的 C++ 子集**：指针、数组、结构体/类、引用、模板、lambda/闭包、
+  构造与重载、拷贝/移动、`new`/`delete`、`enum class`、虚派发、STL 风格容器、
+  结构化绑定、concepts 等。
+- **内置工具链**：多 TU 链接、`nmake` 风格 `-make`、PDB/CodeView 调试信息、
+  类 `dumpbin` 的 PE 检查（`-k` 内核合规检查）、WDM/KMDF 驱动构建、SEH、
+  模糊测试模式与自举循环。
+- **附带 SDK 头文件**：仓库内置 WDK 10.0.26100.0（`wdm_headers/`）与 Windows SDK
+  头文件（`windows_headers/`），驱动样例无需本机安装完整 SDK 即可编译。
+
+### 快速开始
+
+```bat
+:: 1. 宿主自举（仅需一次 MSVC cl.exe 来构建编译器本身）
+build.bat
+
+:: 2. 编译 C/C++ 文件
+mycl.exe samples\native_return.c -o app.exe
+app.exe
+
+:: 3. MSVC 风格参数同样可用
+mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
+
+:: 4. 内核驱动样例
+mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
+mycl.exe -k wdm_minimal.sys        :: 合规检查
+```
+
+### 自举
+
+```bat
+mycl.exe -make -f Makefile.self self
+mycl.exe -bootstrap -max=2
+```
+
+第 1 代（编译器编译自身）已能构建并运行。达成经验证的 generation-2 固定点
+**仍在进行中**——当前状态与待攻的 ABI 问题见 [`AUDIT_GAPS.md`](AUDIT_GAPS.md)。
+
+### 验证
+
+| 测试集 | 结果 |
+|--------|------|
+| C++ 特性审计（49 个探针）| 43 通过，0 编译失败，0 崩溃 |
+| 功能回归 | 28 / 28 |
+| `cl` 参数回归 | 52 / 52 |
+| 内核驱动合规（`-k`）| 8 / 8 |
+
+```powershell
+powershell -ExecutionPolicy Bypass -File audit\run.ps1
+powershell -ExecutionPolicy Bypass -File regress_full.ps1
+powershell -ExecutionPolicy Bypass -File regress_cl.ps1
+```
+
+### 语言支持
+
+<a name="语言支持-1"></a>
+
+已支持（子集）：标量类型、指针、一维/多维数组、结构体/类、继承、引用与右值引用、
+`constexpr`、`decltype`、模板与偏特化、变参模板（语法层面）、concepts/`requires`、
+lambda 与 init-capture、构造/析构/运算符重载、拷贝与移动语义、`new`/`delete`/`new[]`、
+`enum`/`enum class`、联合体、位域、静态成员、嵌套类、虚函数（流敏感派发）、
+异常语法、range-for（容器与原生数组）、`auto`、结构化绑定、`typedef`/`using`，
+以及 STL 风格的 `string`/`vector`/`unordered_map`/`unique_ptr` 辅助实现。
+
+部分支持 / 已知缺口：变参包与折叠表达式的完整模板实例化、委托构造与继承构造、
+placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.md`](AUDIT_GAPS.md)。
+
+### 目录结构
+
+| 路径 | 用途 |
+|------|------|
+| `src/` | 编译器源码（前端、x64 编码、PE/COFF、驱动、工具）|
+| `audit/` | 49 个单特性 C++ 探针及运行脚本 |
+| `samples/` | C/C++ 样例、WDM/KMDF 驱动样例、示例 Makefile |
+| `regress_*.ps1` | 回归测试集 |
+| `Makefile.self`、`build.bat` | 宿主自举与自用构建 |
+| `wdm_headers/` | WDK 10.0.26100.0 头文件（km/shared/um）|
+| `windows_headers/` | Windows SDK 头文件（um/shared/ucrt）|
+| `AUDIT_GAPS.md` | 能力审计与已知限制 |
+
+### 许可证
+
+MIT — 见 [LICENSE](LICENSE)。
