@@ -3758,25 +3758,13 @@ void NFront::emitAddr(X64& as, const Expr& e) {
         // model indexes the address of the member slot itself and reads
         // stack/struct garbage (g1 crashed in job.inputs[inputIdx]).
         bool memberContainer = arrayMember && isContainerType(arrayMember->typeName);
-        // vector<string> stores one char* per slot. emitExpr(Index) returns the
-        // slot address, but string methods expect the pointer value itself.
-        bool elemIsString = false;
-        std::string indexBaseType;
-        if (base && base->kind == Expr::Kind::Var) {
-            int slot = slotOf(base->name);
-            if (slot >= 0 && localInfo(slot)) indexBaseType = localInfo(slot)->typeName;
-        } else if (arrayMember) {
-            indexBaseType = arrayMember->typeName;
-        }
-        std::string indexBase = baseTypeName(indexBaseType);
-        if (indexBase.rfind("vector<", 0) == 0) {
-            size_t gt = indexBase.rfind('>');
-            std::string inner = indexBase.substr(7, gt == std::string::npos ? gt : gt - 7);
-            std::string innerBase = baseTypeName(inner);
-            elemIsString = innerBase.rfind("string", 0) == 0 ||
-                           innerBase.rfind("basic_string", 0) == 0;
-        }
         if (baseIsArray || memberIsArray || (base && base->kind == Expr::Kind::Str))
+            emitAddr(as, *base);
+        // A container member must keep the control-block address here. Using
+        // emitExpr(Member) would load the data pointer already, and the extra
+        // memberContainer load below would then read the first element as if
+        // it were another data pointer (double dereference).
+        else if (base && base->kind == Expr::Kind::Member && memberContainer)
             emitAddr(as, *base);
         else if (base) emitExpr(as, *base);
         if (baseContainerRef || memberContainer)
@@ -3789,7 +3777,6 @@ void NFront::emitAddr(X64& as, const Expr& e) {
         as.pop(Reg::RDX);
         as.addRR(Reg::RDX, Reg::RCX);
         as.movRR(Reg::RAX, Reg::RDX);
-        if (elemIsString) as.movRM(Reg::RAX, Reg::RAX, 0); // slot -> char*
         break;
     }
     case Expr::Kind::Member: {
