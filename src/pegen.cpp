@@ -1098,7 +1098,7 @@ static bool knownExternal(const std::string& label,
                           std::string& dll, std::string& name) {
     static const char* crt[] = {
         "_fileno", "_setmode", "_popen", "_pclose", "_putenv", "_iob_func",
-        "strtoull", "strcmp", "strlen", "strncmp",
+        "strtoull", "strcmp", "strlen", "strncmp", "fgets",
         "GetModuleFileNameA", "CreateProcessW", "DeleteFileA", "CopyFileA",
         "HeapFree"
     };
@@ -1113,12 +1113,13 @@ static bool knownExternal(const std::string& label,
         "MultiByteToWideChar", "WideCharToMultiByte",
         "CreateProcessW", "GetLastError", "WaitForSingleObject",
         "GetExitCodeProcess", "CloseHandle", "DeleteFileA", "CopyFileA",
-        "HeapFree"
+        "CreateFileA", "DeviceIoControl", "HeapFree"
     };
     static const char* ntoskrnl[] = {
         "ExAllocatePoolWithTag", "ExFreePoolWithTag", "DbgPrint",
         "RtlInitUnicodeString", "IoCreateDevice", "IoDeleteDevice",
         "IoCreateSymbolicLink", "IoDeleteSymbolicLink",
+        "IoGetCurrentIrpStackLocation", "IofCompleteRequest", "ZwDeleteFile",
         "KeGetCurrentIrql", "ProbeForRead", "ProbeForWrite"
     };
     static const char* wdf[] = {
