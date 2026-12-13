@@ -38,6 +38,27 @@ bool readSource(const std::string& path, std::string& data, std::string& err) {
 // JobOptions) were invisible during self-hosting: their std::string members
 // stayed null and every empty()/c_str() call degraded to a stub. We only expand
 // quoted includes; angle-bracket system headers remain deliberately omitted.
+static bool isWdkShimHeader(const std::string& name) {
+    return name == "wdm.h" || name == "ntddk.h" || name == "ntifs.h" ||
+           name == "wdmsec.h" || name == "ntstrsafe.h";
+}
+
+static fs::path wdkShimPath(const std::string& sourcePath,
+                            const std::vector<std::string>& includeDirs) {
+    std::error_code ec;
+    // The shim lives next to mycl's own sources; this works when mycl is run
+    // from the repository root, which is how driver builds are invoked.
+    fs::path here = fs::current_path(ec) / "src" / "mycl_wdk_shim.h";
+    if (!ec && fs::exists(here)) return here;
+    for (const auto& d : includeDirs) {
+        fs::path candidate = fs::path(d) / "mycl_wdk_shim.h";
+        if (fs::exists(candidate, ec) && !ec) return candidate;
+    }
+    fs::path beside = fs::path(sourcePath).parent_path() / "mycl_wdk_shim.h";
+    if (fs::exists(beside, ec) && !ec) return beside;
+    return fs::path();
+}
+
 bool expandIncludeFile(const std::string& path,
                        const std::vector<std::string>& includeDirs,
                        std::set<std::string>& seen, std::string& out,
@@ -53,40 +74,48 @@ bool expandIncludeFile(const std::string& path,
     std::string line;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t");
+        bool handled = false;
         if (p != std::string::npos && line[p] == '#') {
             size_t q = line.find_first_not_of(" \t", p + 1);
             if (line.compare(q, 7, "include") == 0) {
                 size_t r = line.find_first_not_of(" \t", q + 7);
-                if (r != std::string::npos && line[r] == '"') {
-                    size_t e = line.find('"', r + 1);
+                if (r != std::string::npos && (line[r] == '"' || line[r] == '<')) {
+                    char close = line[r] == '"' ? '"' : '>';
+                    size_t e = line.find(close, r + 1);
                     if (e != std::string::npos) {
                         std::string name = line.substr(r + 1, e - r - 1);
-                        // Full expansion would pull in default arguments and
-                        // other syntax the subset frontend does not model yet.
-                        // Only the driver struct layout is required for gen2.
-                        if (name != "driver.h") { out += line; out += '\n'; continue; }
                         fs::path hit;
-                        auto tryPath = [&](const fs::path& candidate) {
-                            if (!hit.empty()) return;
-                            std::error_code cec;
-                            if (fs::exists(candidate, cec) && !cec) hit = candidate;
-                        };
-                        tryPath(fs::path(path).parent_path() / name);
-                        for (const auto& d : includeDirs) tryPath(fs::path(d) / name);
+                        if (isWdkShimHeader(name)) {
+                            hit = wdkShimPath(path, includeDirs);
+                            if (hit.empty()) {
+                                err = "cannot find mycl WDK shim for '" + name + "'";
+                                return false;
+                            }
+                        } else if (name == "driver.h") {
+                            auto tryPath = [&](const fs::path& candidate) {
+                                if (!hit.empty()) return;
+                                std::error_code cec;
+                                if (fs::exists(candidate, cec) && !cec) hit = candidate;
+                            };
+                            tryPath(fs::path(path).parent_path() / name);
+                            for (const auto& d : includeDirs) tryPath(fs::path(d) / name);
+                        }
                         if (!hit.empty()) {
                             std::string expanded;
                             if (!expandIncludeFile(hit.u8string(), includeDirs,
                                                    seen, expanded, err))
                                 return false;
                             out += expanded;
-                            continue;
+                            handled = true;
                         }
                     }
                 }
             }
         }
-        out += line;
-        out += '\n';
+        if (!handled) {
+            out += line;
+            out += '\n';
+        }
     }
     return true;
 }

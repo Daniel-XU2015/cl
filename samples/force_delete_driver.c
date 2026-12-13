@@ -2,41 +2,9 @@
 // file path with ZwDeleteFile. Every kernel call is wrapped in __try/__except.
 // Device name: \Device\MCLDEL   Win32 link: \\.\MCLDEL
 // IOCTL: CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
-typedef unsigned char UCHAR;
-typedef unsigned short USHORT;
-typedef unsigned long ULONG;
-typedef unsigned long long ULONGLONG;
-typedef long NTSTATUS;
-typedef void* PVOID;
-
-struct _UNICODE_STRING {
-    USHORT Length;
-    USHORT MaximumLength;
-    PVOID Buffer;
-};
-typedef struct _UNICODE_STRING UNICODE_STRING;
-
-struct _OBJECT_ATTRIBUTES {
-    ULONG Length;
-    PVOID RootDirectory;
-    UNICODE_STRING* ObjectName;
-    ULONG Attributes;
-    PVOID SecurityDescriptor;
-    PVOID SecurityQualityOfService;
-};
-typedef struct _OBJECT_ATTRIBUTES OBJECT_ATTRIBUTES;
-
-extern NTSTATUS IoCreateDevice(PVOID DriverObject, ULONG ExtensionSize,
-                               UNICODE_STRING* DeviceName,
-                               ULONG DeviceType, ULONG DeviceCharacteristics,
-                               UCHAR Exclusive, PVOID* DeviceObject);
-extern NTSTATUS IoCreateSymbolicLink(UNICODE_STRING* SymbolicLinkName,
-                                     UNICODE_STRING* DeviceName);
-extern NTSTATUS IoDeleteSymbolicLink(UNICODE_STRING* SymbolicLinkName);
-extern void IoDeleteDevice(PVOID DeviceObject);
-extern PVOID IoGetCurrentIrpStackLocation(PVOID Irp);
-extern void IofCompleteRequest(PVOID Irp, UCHAR PriorityBoost);
-extern NTSTATUS ZwDeleteFile(OBJECT_ATTRIBUTES* ObjectAttributes);
+#include <ntddk.h>
+#include <ntifs.h>
+#include <wdm.h>
 
 #define STATUS_SUCCESS 0
 #define STATUS_INVALID_PARAMETER -1073741811
@@ -48,15 +16,15 @@ extern NTSTATUS ZwDeleteFile(OBJECT_ATTRIBUTES* ObjectAttributes);
 
 unsigned short g_devName[] = {'\\','D','e','v','i','c','e','\\','M','C','L','D','E','L',0};
 unsigned short g_linkName[] = {'\\','D','o','s','D','e','v','i','c','e','s','\\','M','C','L','D','E','L',0};
-PVOID g_device = 0;
+PDEVICE_OBJECT g_device = 0;
 
-void initUnicodeString(UNICODE_STRING* s, PVOID buffer, USHORT bytes) {
+void initUnicodeString(PUNICODE_STRING s, PVOID buffer, USHORT bytes) {
     s->Length = bytes;
     s->MaximumLength = (USHORT)(bytes + 2);
     s->Buffer = buffer;
 }
 
-void unloadDriver(PVOID driverObject) {
+void unloadDriver(PDRIVER_OBJECT driverObject) {
     UNICODE_STRING link;
     initUnicodeString(&link, g_linkName, 36);
     __try {
@@ -68,7 +36,7 @@ void unloadDriver(PVOID driverObject) {
     }
 }
 
-NTSTATUS dispatchIrp(PVOID deviceObject, PVOID irp) {
+NTSTATUS dispatchIrp(PDEVICE_OBJECT deviceObject, PIRP irp) {
     PVOID stack;
     UCHAR major;
     ULONG inputLen;
@@ -117,7 +85,7 @@ NTSTATUS dispatchIrp(PVOID deviceObject, PVOID irp) {
     return status;
 }
 
-NTSTATUS DriverEntry(PVOID driverObject, PVOID registryPath) {
+NTSTATUS DriverEntry(PDRIVER_OBJECT driverObject, PVOID registryPath) {
     UNICODE_STRING dev;
     UNICODE_STRING link;
     NTSTATUS status = STATUS_SUCCESS;
