@@ -213,7 +213,10 @@ int compileOne(const std::string& input, const JobOptions& job, std::string& err
     }
 
     PeBuildOptions po;
-    po.subsystem = job.driverMode ? 8 : (job.guiSubsystem ? 2 : 3);
+    // WDM/KMDF drivers require IMAGE_SUBSYSTEM_NATIVE (1). Subsystem 8 is
+    // IMAGE_SUBSYSTEM_NATIVE_WINDOWS (EFI/early-boot) and fails kernel load
+    // with STATUS_INSUFFICIENT_RESOURCES (sc start error 1450).
+    po.subsystem = job.driverMode ? 1 : (job.guiSubsystem ? 2 : 3);
     po.entryLabel = job.driverMode ? "DriverEntry" : "main";
     po.entryRVA = 0x1000;
     po.dll = job.dllMode || job.shared;
@@ -274,7 +277,10 @@ int runNativeBuild(const JobOptions& job) {
             objs.push_back(std::move(obj));
         }
         PeBuildOptions po;
-    po.subsystem = job.driverMode ? 8 : (job.guiSubsystem ? 2 : 3);
+    // WDM/KMDF drivers require IMAGE_SUBSYSTEM_NATIVE (1). Subsystem 8 is
+    // IMAGE_SUBSYSTEM_NATIVE_WINDOWS (EFI/early-boot) and fails kernel load
+    // with STATUS_INSUFFICIENT_RESOURCES (sc start error 1450).
+    po.subsystem = job.driverMode ? 1 : (job.guiSubsystem ? 2 : 3);
     po.entryLabel = job.driverMode ? "DriverEntry" : "main";
         po.entryRVA = 0x1000;
         po.dll = job.dllMode || job.shared;
