@@ -2363,6 +2363,7 @@ StmtPtr NFront::parseTry(bool seh) {
     auto s = std::make_unique<Stmt>();
     s->kind = Stmt::Kind::Try;
     s->line = peek() ? peek()->line : 0;
+    s->isSeh = seh;
     s->body = parseStatement();
     if (!s->body || !err_.empty()) return nullptr;
 
@@ -4813,8 +4814,10 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
         break;
     case Stmt::Kind::Try: {
         int id = ++labelId_;
+        std::string beginL = ".Ltrybegin" + std::to_string(id);
         std::string catchL = ".Lcatch" + std::to_string(id);
         std::string endL = ".Ltryend" + std::to_string(id);
+        as.mark(beginL);
         as.movEI(Reg::EAX, 0);
         if (ehFlagSlot_ >= 0) as.movMR(Reg::RBP, -8 * (ehFlagSlot_ + 1), Reg::RAX);
         tryStack_.push_back(catchL);
@@ -4822,6 +4825,12 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
         tryStack_.pop_back();
         as.jmp(endL);
         as.mark(catchL);
+        // Record the protected range for table-driven SEH only for real
+        // __try/__except. C++ try/catch is lowered to label-based throw/catch
+        // and must NOT get a .pdata entry (no real exception is ever raised).
+        if (s.isSeh && currentSehFunc_ >= 0)
+            sehFunctions_[currentSehFunc_].scopes.push_back(
+                SehScope{beginL, catchL, catchL, endL});
         if (!s.name.empty()) {
             int slot = slotOf(s.name);
             if (slot >= 0 && ehValueSlot_ >= 0) {
@@ -4923,6 +4932,9 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
     ptrDynamicType_.clear();
     ehFlagSlot_ = -1;
     ehValueSlot_ = -1;
+    // Start a SEH record for this function; emitStmt(Try) fills its scopes.
+    sehFunctions_.push_back(SehFunction{label, ".Lend_" + label, {}});
+    currentSehFunc_ = (int)sehFunctions_.size() - 1;
     std::string savedClass = currentClass_;
     currentClass_ = fn.className;
 
@@ -5028,10 +5040,15 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
     ehValueSlot_ = declareSlot("__ehValue", "int");
 
     int frame = 16 * (slotCount_ / 2 + 4);
+    size_t prologStart = as.pos();
     as.mark(label);
     as.push(Reg::RBP);
     as.movRR(Reg::RBP, Reg::RSP);
     as.subRI(Reg::RSP, frame);
+    if (currentSehFunc_ >= 0) {
+        sehFunctions_[currentSehFunc_].frameSize = (uint32_t)frame;
+        // Prolog ends after stack probing (included) so SizeOfProlog covers it.
+    }
     // Windows grows the stack one guard page at a time. A single large `sub`
     // skips the guard page, so touch every page from low to high before the
     // first call in this frame.
@@ -5043,6 +5060,8 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
         for (int off = frame - 0x1000; off >= 0; off -= 0x1000)
             as.movByteMR(Reg::RSP, off, Reg::RAX);
     }
+    if (currentSehFunc_ >= 0)
+        sehFunctions_[currentSehFunc_].prologSize = (uint32_t)(as.pos() - prologStart);
 
     for (size_t i = 0; i < fn.params.size() && i < 4; ++i)
         as.movMR(Reg::RBP, -8 * ((int)i + 1), argReg((int)i));

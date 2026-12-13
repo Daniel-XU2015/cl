@@ -5,6 +5,7 @@
 #include "x64.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
@@ -241,6 +242,120 @@ PeLayout computePeLayout(size_t codeSize,
     return lay;
 }
 
+// Resolve a code label to a .text RVA using the label table built by native.cpp.
+static bool labelRVA(const std::vector<std::pair<std::string, uint64_t>>& labels,
+                     const std::string& name, uint32_t& rva) {
+    for (const auto& kv : labels)
+        if (kv.first == name) { rva = kTextRVA + (uint32_t)kv.second; return true; }
+    return false;
+}
+
+// Build table-driven x64 SEH data: a .pdata section (RUNTIME_FUNCTION array)
+// followed by .xdata (UNWIND_INFO + SCOPE_TABLE) in one read-only section.
+// `sehSectionRVA` is the RVA of that section; handlerIatRVA is the address of
+// the IAT slot holding __C_specific_handler.
+struct SehTables {
+    std::vector<uint8_t> bytes;   // contents of the combined section
+    uint32_t pdataRVA = 0;        // == sehSectionRVA
+    uint32_t pdataSize = 0;
+    uint32_t xdataRVA = 0;
+    uint32_t xdataSize = 0;
+};
+
+static bool buildSehTables(const std::vector<SehFunction>& funcs,
+                           const std::vector<std::pair<std::string, uint64_t>>& labels,
+                           uint32_t handlerIatRVA,
+                           uint32_t sehSectionRVA,
+                           SehTables& out,
+                           std::string& err) {
+    // Collect only functions that actually have __try scopes.
+    struct Fn {
+        uint32_t begin, end;
+        uint32_t frame, prolog;
+        std::vector<std::array<uint32_t, 4>> scopes; // begin,end,handler,target
+        uint32_t unwindRVA = 0;
+    };
+    std::vector<Fn> fns;
+    for (const auto& f : funcs) {
+        if (f.scopes.empty()) continue;
+        Fn g;
+        if (!labelRVA(labels, f.funcBegin, g.begin) ||
+            !labelRVA(labels, f.funcEnd, g.end)) {
+            err = "SEH: unresolved function label"; return false;
+        }
+        g.frame = f.frameSize; g.prolog = f.prologSize;
+        for (const auto& s : f.scopes) {
+            std::array<uint32_t, 4> sc;
+            if (!labelRVA(labels, s.tryBegin, sc[0]) ||
+                !labelRVA(labels, s.tryEnd, sc[1]) ||
+                !labelRVA(labels, s.handler, sc[2]) ||
+                !labelRVA(labels, s.jumpTarget, sc[3])) {
+                err = "SEH: unresolved scope label"; return false;
+            }
+            g.scopes.push_back(sc);
+        }
+        fns.push_back(std::move(g));
+    }
+    if (fns.empty()) { out.pdataSize = 0; out.xdataSize = 0; return true; }
+    std::sort(fns.begin(), fns.end(), [](const Fn& a, const Fn& b){ return a.begin < b.begin; });
+
+    // --- .pdata size determines where .xdata starts ---
+    uint32_t pdataSize = (uint32_t)fns.size() * 12;
+    uint32_t pdataAligned = alignUp(pdataSize, 4);
+
+    // --- .xdata: one UNWIND_INFO per function ---
+    // The prolog emitted by emitFunction is:
+    //   push rbp            (1 byte, offset 0 -> code offset 1)
+    //   mov  rbp, rsp       (3 bytes)
+    //   sub  rsp, frame     (offset 4)
+    // Unwind codes are stored in reverse prolog order:
+    //   UWOP_ALLOC_LARGE op1=1 (3 slots): {4, 0x12}, {lo16}, {hi16} of frame
+    //   UWOP_PUSH_NONVOL (1 slot): {1, 0x05} for RBP
+    // Total 4 slots, all 2-byte aligned.
+    std::vector<uint8_t> xd;
+    std::vector<uint32_t> unwindRVAs;
+    for (const auto& f : fns) {
+        uint32_t off = (uint32_t)xd.size();
+        unwindRVAs.push_back(sehSectionRVA + pdataAligned + off);
+
+        xd.push_back(0x01 | (0x01 << 3));      // Version=1, UNW_FLAG_EHANDLER=1
+        xd.push_back((uint8_t)f.prolog);       // SizeOfProlog
+        xd.push_back(4);                       // CountOfCodes = 4 slots
+        xd.push_back(0);                       // FrameRegister=0 / FrameOffset=0
+        // UWOP_ALLOC_LARGE (op=2), op1=1: 3 slots, unscaled u32 = frame
+        xd.push_back(4);                       // CodeOffset (after push+mov)
+        xd.push_back((uint8_t)((1 << 4) | 2)); // op1=1, op=2
+        xd.push_back((uint8_t)(f.frame & 0xFF));
+        xd.push_back((uint8_t)((f.frame >> 8) & 0xFF));
+        xd.push_back((uint8_t)((f.frame >> 16) & 0xFF));
+        xd.push_back((uint8_t)((f.frame >> 24) & 0xFF));
+        // UWOP_PUSH_NONVOL (op=0), reg=RBP(5): 1 slot, code offset 1
+        xd.push_back(1);
+        xd.push_back((uint8_t)((0 << 4) | 5));
+        // 4 slots * 2 bytes = 8 bytes of codes; header is 4 bytes = 12 total,
+        // already 4-byte aligned. ExceptionHandler field follows immediately.
+        put32(xd, xd.size(), handlerIatRVA);
+        put32(xd, xd.size(), (uint32_t)f.scopes.size()); // SCOPE_TABLE count
+        for (const auto& sc : f.scopes)
+            for (uint32_t v : sc) put32(xd, xd.size(), v);
+    }
+
+    SehTables res;
+    res.pdataRVA = sehSectionRVA;
+    res.pdataSize = pdataSize;
+    res.xdataRVA = sehSectionRVA + pdataAligned;
+    res.xdataSize = (uint32_t)xd.size();
+    res.bytes.resize(pdataAligned + xd.size(), 0);
+    for (size_t i = 0; i < fns.size(); ++i) {
+        put32(res.bytes, i * 12 + 0, fns[i].begin);
+        put32(res.bytes, i * 12 + 4, fns[i].end);
+        put32(res.bytes, i * 12 + 8, unwindRVAs[i]);
+    }
+    std::memcpy(res.bytes.data() + pdataAligned, xd.data(), xd.size());
+    out = std::move(res);
+    return true;
+}
+
 bool buildPeImage(const std::vector<uint8_t>& code,
                   const std::vector<std::pair<std::string, uint64_t>>& dataLabels,
                   const std::vector<uint8_t>& rdata,
@@ -260,7 +375,18 @@ bool buildPeImage(const std::vector<uint8_t>& code,
         }
     }
 
-    uint32_t textRaw = alignUp((uint32_t)code.size(), kFileAlign);
+    // Work on a mutable copy of .text so we can append the SEH handler thunk.
+    std::vector<uint8_t> text = code;
+    bool wantSeh = !opt.sehFunctions.empty();
+    size_t handlerThunkOff = 0; // offset in text of `jmp qword ptr [rip+disp32]`
+    if (wantSeh) {
+        while (text.size() % 16) text.push_back(0x90);
+        handlerThunkOff = text.size();
+        const uint8_t jmpIat[] = { 0xFF, 0x25, 0, 0, 0, 0 };
+        text.insert(text.end(), jmpIat, jmpIat + sizeof(jmpIat));
+    }
+
+    uint32_t textRaw = alignUp((uint32_t)text.size(), kFileAlign);
     if (textRaw == 0) textRaw = kFileAlign;
     uint32_t textSpan = alignUp(textRaw, kSectionAlign);
     uint32_t rdataRVA = kTextRVA + textSpan;
@@ -291,19 +417,45 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     // the directory to exist for a relocatable image. Emit one empty block.
     bool withReloc = (opt.subsystem == 1);
     uint32_t relocRVA = alignUp(rdataRVA + rdataRaw, kSectionAlign);
-    // One BASE_RELOCATION_BLOCK header (PageRVA=0, Size=8), no type entries.
     std::vector<uint8_t> relocBytes = withReloc
         ? std::vector<uint8_t>{0, 0, 0, 0, 8, 0, 0, 0}
         : std::vector<uint8_t>{};
     uint32_t relocRaw = withReloc ? kFileAlign : 0;
 
-    uint32_t imageSize =
-        alignUp(relocRVA + (withReloc ? kSectionAlign : 0), kSectionAlign);
-    uint32_t numSections = withReloc ? 3 : 2;
+    // --- table-driven x64 SEH (.pdata + .xdata in one section) ---
+    bool hasSeh = !opt.sehFunctions.empty();
+    SehTables seh;
+    uint32_t sehSectionRVA = alignUp(relocRVA + (withReloc ? kSectionAlign : 0), kSectionAlign);
+    uint32_t sehRaw = 0;
+    uint32_t handlerIatRVA = 0;
+    if (hasSeh) {
+        // Find the IAT slot RVA for __C_specific_handler.
+        for (const auto& kv : rl.iatOffsets)
+            if (kv.first == "__iat_C_specific_handler") {
+                handlerIatRVA = rdataRVA + kv.second; break;
+            }
+        if (!handlerIatRVA) { err = "SEH: missing __C_specific_handler import"; return false; }
+        // Patch the appended thunk: jmp qword ptr [rip+disp32] -> IAT slot.
+        {
+            uint64_t disp = (uint64_t)handlerIatRVA - (kTextRVA + handlerThunkOff + 6);
+            for (int b = 0; b < 4; ++b)
+                text[handlerThunkOff + 2 + b] = (uint8_t)(disp >> (8 * b));
+        }
+        uint32_t handlerThunkRVA = kTextRVA + (uint32_t)handlerThunkOff;
+        if (!buildSehTables(opt.sehFunctions, opt.sehLabels, handlerThunkRVA,
+                            sehSectionRVA, seh, err)) { if (err.empty()) err = "SEH table build failed"; return false; }
+        if (seh.pdataSize == 0) { hasSeh = false; } // no actual try regions
+        else sehRaw = alignUp((uint32_t)seh.bytes.size(), kFileAlign);
+    }
+
+    uint32_t imageSize = alignUp(
+        (hasSeh ? sehSectionRVA + kSectionAlign :
+         relocRVA + (withReloc ? kSectionAlign : 0)), kSectionAlign);
+    uint32_t numSections = 2 + (withReloc ? 1 : 0) + (hasSeh ? 1 : 0);
     uint32_t headerEnd = kPeOffset + 4 + 20 + kOptSize + numSections * kSectionHeaderSize;
     uint32_t headers = alignUp(headerEnd, kFileAlign);
 
-    size_t total = (size_t)headers + textRaw + rdataRaw + relocRaw;
+    size_t total = (size_t)headers + textRaw + rdataRaw + relocRaw + sehRaw;
     out.assign(total, 0);
 
     // ---- DOS header / PE signature ----
@@ -374,6 +526,10 @@ bool buildPeImage(const std::vector<uint8_t>& code,
         put32(out, dd + 12 * 8 + 0, rdataRVA + rl.iatBase);
         put32(out, dd + 12 * 8 + 4, (uint32_t)(rl.nameBase - rl.iatBase));
     }
+    if (hasSeh) {
+        put32(out, dd + 3 * 8 + 0, seh.pdataRVA);       // Exception Table (.pdata)
+        put32(out, dd + 3 * 8 + 4, seh.pdataSize);
+    }
     if (withReloc) {
         put32(out, dd + 5 * 8 + 0, relocRVA);
         put32(out, dd + 5 * 8 + 4, (uint32_t)relocBytes.size());
@@ -386,7 +542,7 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     size_t sh = oh + kOptSize;
     const char textName[] = ".text";
     std::memcpy(out.data() + sh, textName, sizeof(textName) - 1);
-    put32(out, sh + 8, (uint32_t)code.size());
+    put32(out, sh + 8, (uint32_t)text.size());
     put32(out, sh + 12, kTextRVA);
     put32(out, sh + 16, textRaw);
     put32(out, sh + 20, headers);
@@ -411,13 +567,26 @@ bool buildPeImage(const std::vector<uint8_t>& code,
         put32(out, sh + 20, headers + textRaw + rdataRaw);
         put32(out, sh + 36, 0x42000040); // INITIALIZED_DATA | READ | DISCARDABLE
     }
+    if (hasSeh) {
+        sh += kSectionHeaderSize;
+        const char pdataName[] = ".pdata";
+        std::memcpy(out.data() + sh, pdataName, sizeof(pdataName) - 1);
+        put32(out, sh + 8, (uint32_t)seh.bytes.size());
+        put32(out, sh + 12, sehSectionRVA);
+        put32(out, sh + 16, sehRaw);
+        put32(out, sh + 20, headers + textRaw + rdataRaw + relocRaw);
+        put32(out, sh + 36, 0x40000040); // INITIALIZED_DATA | READ
+    }
 
     // ---- raw section data ----
-    std::memcpy(out.data() + headers, code.data(), code.size());
+    std::memcpy(out.data() + headers, text.data(), text.size());
     if (!rd.empty()) std::memcpy(out.data() + headers + textRaw, rd.data(), rd.size());
     if (withReloc && !relocBytes.empty())
         std::memcpy(out.data() + headers + textRaw + rdataRaw,
                     relocBytes.data(), relocBytes.size());
+    if (hasSeh && !seh.bytes.empty())
+        std::memcpy(out.data() + headers + textRaw + rdataRaw + relocRaw,
+                    seh.bytes.data(), seh.bytes.size());
 
     // ---- Windows loader checksum ----
     if (opt.computeChecksum) {
@@ -1225,6 +1394,36 @@ bool linkImages(const std::vector<ObjImage>& objs,
 
     PeBuildOptions po = opt;
     po.imports = imports;
+    // Propagate table-driven SEH regions from the linked objects. Rewrite
+    // TU-local labels with localName() and build a code-label -> offset map.
+    {
+        bool anySeh = false;
+        for (const auto& o : objs) if (!o.sehFunctions.empty()) {
+            for (const auto& sf : o.sehFunctions) if (!sf.scopes.empty()) { anySeh = true; break; }
+        }
+        if (anySeh) {
+            for (size_t i = 0; i < objs.size(); ++i) {
+                // code labels (offsets already in syms via localName)
+                for (const auto& l : objs[i].labels)
+                    po.sehLabels.push_back({ localName(i, l.first), l.second });
+                for (const auto& sf : objs[i].sehFunctions) {
+                    if (sf.scopes.empty()) continue;
+                    SehFunction g;
+                    g.funcBegin = localName(i, sf.funcBegin);
+                    g.funcEnd = localName(i, sf.funcEnd);
+                    g.frameSize = sf.frameSize; g.prologSize = sf.prologSize;
+                    for (const auto& s : sf.scopes)
+                        g.scopes.push_back(SehScope{ localName(i, s.tryBegin),
+                            localName(i, s.tryEnd), localName(i, s.handler),
+                            localName(i, s.jumpTarget) });
+                    po.sehFunctions.push_back(std::move(g));
+                }
+            }
+            const char* handlerDll = kernelMode ? "ntoskrnl.exe" : "msvcrt.dll";
+            po.imports.push_back({ handlerDll, "__C_specific_handler",
+                                   "__iat_C_specific_handler" });
+        }
+    }
     uint32_t entryOff = (uint32_t)startBase;
     if (noStartup) {
         auto entryIt = syms.find(opt.entryLabel);

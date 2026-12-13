@@ -5,6 +5,7 @@
 // STL helpers, modules and coroutine syntax.
 #pragma once
 #include "x64.h"
+#include "pegen.h"
 
 #include <cstdint>
 #include <memory>
@@ -69,6 +70,7 @@ struct Stmt {
     StmtPtr thenS, elseS, body;      // If / loops / Try body
     StmtPtr initS;                   // For initializer
     std::vector<StmtPtr> stmts;      // Block
+    bool isSeh = false;              // Try: __try/__except (vs C++ try/catch)
     int line = 0;
 };
 
@@ -105,6 +107,9 @@ public:
     const std::vector<std::pair<std::string, uint32_t>>& dataLabels() const { return dataLabels_; }
     const std::vector<std::pair<uint32_t, std::string>>& dataFixups() const { return dataFixups_; }
     bool usesHeap() const { return usesHeap_; }
+    // __try/__except regions for table-driven SEH (.pdata/.xdata generation).
+    const std::vector<SehFunction>& sehFunctions() const { return sehFunctions_; }
+    bool hasSeh() const { return !sehFunctions_.empty(); }
 
 private:
     struct Tok {
@@ -170,6 +175,8 @@ private:
     std::vector<uint8_t> rdata_;
     std::vector<std::pair<std::string, uint32_t>> dataLabels_;
     std::vector<std::pair<uint32_t, std::string>> dataFixups_;
+    std::vector<SehFunction> sehFunctions_; // collected during emit()
+    int currentSehFunc_ = -1;               // index into sehFunctions_ while emitting a function
     std::unordered_map<std::string, std::string> stringLabels_;
     std::unordered_map<std::string, std::string> typeAliases_;
     std::unordered_map<std::string, int> funcPtrTypedefs_; // typedef int (*FP)(...)

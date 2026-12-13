@@ -127,6 +127,7 @@ bool compileToObject(const std::string& input, const JobOptions& job,
     obj.rdata = front.rdata();
     obj.dataLabels = front.dataLabels();
     obj.dataFixups = front.dataFixups();
+    obj.sehFunctions = front.sehFunctions();
     for (const auto& r : as.relocations())
         obj.relocs.push_back({ (uint32_t)r.offset, r.addend, r.label });
     for (const auto& kv : as.labels())
@@ -180,6 +181,15 @@ int compileOne(const std::string& input, const JobOptions& job, std::string& err
         imports.push_back({ "KERNEL32.dll", "HeapAlloc", "__iat_HeapAlloc" });
         imports.push_back({ "KERNEL32.dll", "HeapFree", "__iat_HeapFree" });
     }
+    // __try/__except needs the language-specific exception handler. x64 SEH
+    // resolves it through UNWIND_INFO, so import it and let the PE builder
+    // store its IAT slot RVA in .xdata. Kernel mode uses ntoskrnl, user mode
+    // resolves the same export from msvcrt.dll.
+    bool hasSeh = front.hasSeh();
+    if (hasSeh)
+        imports.push_back(job.driverMode
+            ? ImportSymbol{ "ntoskrnl.exe", "__C_specific_handler", "__iat_C_specific_handler" }
+            : ImportSymbol{ "msvcrt.dll", "__C_specific_handler", "__iat_C_specific_handler" });
     PeLayout layout = computePeLayout(as.pos(), imports, rdata.size());
     uint32_t rdataDelta = layout.rdataRVA - layout.textRVA;
     for (const auto& kv : front.dataLabels()) {
@@ -228,6 +238,7 @@ int compileOne(const std::string& input, const JobOptions& job, std::string& err
 
     std::vector<uint8_t> image;
     po.imports = imports;
+    if (hasSeh) po.sehFunctions = front.sehFunctions();
     if (!buildPeImage(code, peLabels, rdata, front.dataFixups(), po, image, err)) return 2;
     std::string out = job.output.empty() ? defaultOut(input, ".exe") : job.output;
     if (!writeFileBytes(out, image, err)) return 2;
