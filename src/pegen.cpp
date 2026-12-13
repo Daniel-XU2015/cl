@@ -307,10 +307,12 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     put32(out, coff + 8, 0);      // PointerToSymbolTable
     put32(out, coff + 12, 0);     // NumberOfSymbols
     put16(out, coff + 16, kOptSize);
-    // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE.
-    // There is no .reloc section: DllCharacteristics deliberately omits
-    // DYNAMIC_BASE, so the fixed image base is valid.
-    uint16_t chars = 0x0001 | 0x0002 | 0x0020;
+    // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE. Kernel drivers (subsystem 1)
+    // must NOT set RELOCS_STRIPPED: the kernel loader needs to relocate the
+    // image if the preferred base is unavailable. User-mode EXEs keep the
+    // flag (no .reloc section, fixed base).
+    bool kernelDt = (opt.subsystem == 1);
+    uint16_t chars = (kernelDt ? 0 : 0x0001) | 0x0002 | 0x0020;
     if (opt.dll) chars |= 0x2000;     // DLL
     put16(out, coff + 18, chars);
 
