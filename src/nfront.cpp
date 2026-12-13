@@ -388,8 +388,11 @@ bool NFront::isContainerType(const std::string& name) const {
     std::string base = baseTypeName(name);
     // Exact matches: a prefix test here would classify ordinary identifiers
     // such as `stringTablePtr` as std::string and break their declarations.
-    return base == "vector" || base == "string" || base == "basic_string" ||
-           base == "unique_ptr" || base == "unordered_map";
+    return base == "vector" || base.rfind("vector<", 0) == 0 ||
+           base == "string" || base.rfind("string<", 0) == 0 ||
+           base == "basic_string" || base.rfind("basic_string<", 0) == 0 ||
+           base == "unique_ptr" || base.rfind("unique_ptr<", 0) == 0 ||
+           base == "unordered_map" || base.rfind("unordered_map<", 0) == 0;
 }
 
 bool NFront::isKnownTypeName(const std::string& name) const {
@@ -707,6 +710,11 @@ const NFront::MemberDef* NFront::findMember(const Expr* e) const {
         } else if (const GlobalDef* g = findGlobal(owner)) {
             owner = g->typeName;
         }
+    } else if (e->lhs->kind == Expr::Kind::Member) {
+        // Nested member (`job.inputs`): the owner type is the type of the
+        // inner member expression, not the inner member's own name.
+        const MemberDef* parent = findMember(e->lhs.get());
+        if (parent) owner = parent->typeName;
     }
     // Reference parameters carry their declared type (e.g. `const JobOptions&`),
     // so strip cv-qualifiers before looking up the struct definition. Without
@@ -3745,10 +3753,34 @@ void NFront::emitAddr(X64& as, const Expr& e) {
         }
         const MemberDef* arrayMember = findMember(base);
         bool memberIsArray = arrayMember && arrayMember->isArray;
+        // `obj.vectorMember[i]` / `obj.stringMember[i]` need the same extra
+        // control-block load as a container reference. Without it the flat
+        // model indexes the address of the member slot itself and reads
+        // stack/struct garbage (g1 crashed in job.inputs[inputIdx]).
+        bool memberContainer = arrayMember && isContainerType(arrayMember->typeName);
+        // vector<string> stores one char* per slot. emitExpr(Index) returns the
+        // slot address, but string methods expect the pointer value itself.
+        bool elemIsString = false;
+        std::string indexBaseType;
+        if (base && base->kind == Expr::Kind::Var) {
+            int slot = slotOf(base->name);
+            if (slot >= 0 && localInfo(slot)) indexBaseType = localInfo(slot)->typeName;
+        } else if (arrayMember) {
+            indexBaseType = arrayMember->typeName;
+        }
+        std::string indexBase = baseTypeName(indexBaseType);
+        if (indexBase.rfind("vector<", 0) == 0) {
+            size_t gt = indexBase.rfind('>');
+            std::string inner = indexBase.substr(7, gt == std::string::npos ? gt : gt - 7);
+            std::string innerBase = baseTypeName(inner);
+            elemIsString = innerBase.rfind("string", 0) == 0 ||
+                           innerBase.rfind("basic_string", 0) == 0;
+        }
         if (baseIsArray || memberIsArray || (base && base->kind == Expr::Kind::Str))
             emitAddr(as, *base);
         else if (base) emitExpr(as, *base);
-        if (baseContainerRef) as.movRM(Reg::RAX, Reg::RAX, 0); // control block -> data
+        if (baseContainerRef || memberContainer)
+            as.movRM(Reg::RAX, Reg::RAX, 0); // control block -> data
         as.push(Reg::RAX);
         if (e.expr) emitExpr(as, *e.expr);
         as.movRR(Reg::RCX, Reg::RAX);
@@ -3757,6 +3789,7 @@ void NFront::emitAddr(X64& as, const Expr& e) {
         as.pop(Reg::RDX);
         as.addRR(Reg::RDX, Reg::RCX);
         as.movRR(Reg::RAX, Reg::RDX);
+        if (elemIsString) as.movRM(Reg::RAX, Reg::RAX, 0); // slot -> char*
         break;
     }
     case Expr::Kind::Member: {
@@ -3799,6 +3832,12 @@ void NFront::emitStringConcat(X64& as, const Expr* lhs, const Expr* rhs) {
     as.movRR(Reg::RDI, Reg::RAX);          // write cursor
     emitExpr(as, *lhs);
     as.movRR(Reg::RSI, Reg::RAX);
+    std::string emptyLbl = addStringLiteral("");
+    std::string lOk = ".Lcat_lok" + std::to_string(++labelId_);
+    as.testRR(Reg::RSI, Reg::RSI);
+    as.jcc("ne", lOk);
+    as.leaRIP(Reg::RSI, emptyLbl);
+    as.mark(lOk);
     std::string l1 = ".Lcat_l" + std::to_string(++labelId_);
     std::string d1 = ".Lcat_ld" + std::to_string(labelId_);
     as.mark(l1);
@@ -3812,6 +3851,11 @@ void NFront::emitStringConcat(X64& as, const Expr* lhs, const Expr* rhs) {
     as.mark(d1);
     emitExpr(as, *rhs);
     as.movRR(Reg::RSI, Reg::RAX);
+    std::string rOk = ".Lcat_rok" + std::to_string(++labelId_);
+    as.testRR(Reg::RSI, Reg::RSI);
+    as.jcc("ne", rOk);
+    as.leaRIP(Reg::RSI, emptyLbl);
+    as.mark(rOk);
     std::string l2 = ".Lcat_r" + std::to_string(++labelId_);
     std::string d2 = ".Lcat_rd" + std::to_string(labelId_);
     as.mark(l2);
@@ -3898,11 +3942,16 @@ void NFront::emitBuiltin(X64& as, const Expr& e, const std::string& nameOverride
         return;
     }
     if (name == "__std_string_length") {
+        std::string loopL = ".Lstrlen" + std::to_string(++labelId_);
+        std::string endL = ".Lstrend" + std::to_string(labelId_);
         if (e.lhs) emitExpr(as, *e.lhs);
         as.movRR(Reg::RDX, Reg::RAX);
         as.xorRR(Reg::RCX, Reg::RCX);
-        std::string loopL = ".Lstrlen" + std::to_string(++labelId_);
-        std::string endL = ".Lstrend" + std::to_string(labelId_);
+        // A null slot is how default-constructed std::string members are
+        // represented when their owning struct came from an unincluded header.
+        // Treat it as the empty string instead of dereferencing address 0.
+        as.testRR(Reg::RAX, Reg::RAX);
+        as.jcc("e", endL);
         as.mark(loopL);
         as.movByteRM(Reg::EAX, Reg::RDX, 0);
         as.testRR(Reg::EAX, Reg::EAX);
@@ -4041,10 +4090,22 @@ bool NFront::exprIsStringLike(const Expr& e) const {
 void NFront::emitStringCompare(X64& as, const Expr& e) {
     if (!e.lhs || !e.rhs) return;
     emitExpr(as, *e.lhs);
-    as.push(Reg::RAX);
+    as.movRR(Reg::RCX, Reg::RAX);
     emitExpr(as, *e.rhs);
     as.movRR(Reg::RDX, Reg::RAX);
-    as.pop(Reg::RCX);
+    // Null string slots are default-constructed empty strings in this ABI.
+    // Normalize both sides before calling strcmp, which cannot accept null.
+    std::string emptyLbl = addStringLiteral("");
+    std::string lOk = ".Lsc_lok" + std::to_string(++labelId_);
+    std::string rOk = ".Lsc_rok" + std::to_string(labelId_);
+    as.testRR(Reg::RCX, Reg::RCX);
+    as.jcc("ne", lOk);
+    as.leaRIP(Reg::RCX, emptyLbl);
+    as.mark(lOk);
+    as.testRR(Reg::RDX, Reg::RDX);
+    as.jcc("ne", rOk);
+    as.leaRIP(Reg::RDX, emptyLbl);
+    as.mark(rOk);
     as.subRI(Reg::RSP, 32);
     as.callLabel("strcmp");
     as.addRI(Reg::RSP, 32);
@@ -4274,12 +4335,20 @@ void NFront::emitMemberCall(X64& as, const Expr& e) {
             return;
         }
         if (e.name == "empty") {
+            std::string nullL = ".Lempty_null" + std::to_string(++labelId_);
+            std::string endL = ".Lempty_end" + std::to_string(labelId_);
             if (e.lhs) emitExpr(as, *e.lhs);
+            as.testRR(Reg::RAX, Reg::RAX);
+            as.jcc("e", nullL);
             as.movByteRM(Reg::EAX, Reg::RAX, 0);
             as.xorRR(Reg::RDX, Reg::RDX);
             as.cmpRR(Reg::RAX, Reg::RDX);
             as.setcc(Reg::EAX, "e");
             as.movzxRR(Reg::EAX, Reg::EAX);
+            as.jmp(endL);
+            as.mark(nullL);
+            as.movEI(Reg::EAX, 1);
+            as.mark(endL);
             return;
         }
         if (e.name == "c_str" || e.name == "data") {
@@ -4293,6 +4362,17 @@ void NFront::emitMemberCall(X64& as, const Expr& e) {
                 } else {
                     emitExpr(as, *e.lhs);
                 }
+                // A default-constructed string member may still be a null slot
+                // when its struct was declared only in a header. Publish a real
+                // empty C string so printf/strcmp/concat never see a null ptr.
+                std::string okL = ".Lcstr_ok" + std::to_string(++labelId_);
+                std::string emptyLbl = addStringLiteral("");
+                as.testRR(Reg::RAX, Reg::RAX);
+                as.jcc("ne", okL);
+                as.leaRIP(Reg::RAX, emptyLbl);
+                as.mark(okL);
+            } else {
+                as.leaRIP(Reg::RAX, addStringLiteral(""));
             }
             return;
         }

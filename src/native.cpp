@@ -8,11 +8,15 @@
 #include "x64.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
+
 
 namespace {
 
@@ -27,6 +31,71 @@ bool readSource(const std::string& path, std::string& data, std::string& err) {
     while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) data.append(buf, n);
     std::fclose(f);
     return true;
+}
+
+// Minimal local-header expansion for the native frontend. The tokenizer skips
+// preprocessor directives, so structs declared in project headers (notably
+// JobOptions) were invisible during self-hosting: their std::string members
+// stayed null and every empty()/c_str() call degraded to a stub. We only expand
+// quoted includes; angle-bracket system headers remain deliberately omitted.
+bool expandIncludeFile(const std::string& path,
+                       const std::vector<std::string>& includeDirs,
+                       std::set<std::string>& seen, std::string& out,
+                       std::string& err) {
+    std::error_code ec;
+    fs::path canon = fs::weakly_canonical(fs::path(path), ec);
+    if (ec) canon = fs::path(path);
+    if (!seen.insert(canon.u8string()).second) return true;
+
+    std::string data;
+    if (!readSource(path, data, err)) return false;
+    std::istringstream in(data);
+    std::string line;
+    while (std::getline(in, line)) {
+        size_t p = line.find_first_not_of(" \t");
+        if (p != std::string::npos && line[p] == '#') {
+            size_t q = line.find_first_not_of(" \t", p + 1);
+            if (line.compare(q, 7, "include") == 0) {
+                size_t r = line.find_first_not_of(" \t", q + 7);
+                if (r != std::string::npos && line[r] == '"') {
+                    size_t e = line.find('"', r + 1);
+                    if (e != std::string::npos) {
+                        std::string name = line.substr(r + 1, e - r - 1);
+                        // Full expansion would pull in default arguments and
+                        // other syntax the subset frontend does not model yet.
+                        // Only the driver struct layout is required for gen2.
+                        if (name != "driver.h") { out += line; out += '\n'; continue; }
+                        fs::path hit;
+                        auto tryPath = [&](const fs::path& candidate) {
+                            if (!hit.empty()) return;
+                            std::error_code cec;
+                            if (fs::exists(candidate, cec) && !cec) hit = candidate;
+                        };
+                        tryPath(fs::path(path).parent_path() / name);
+                        for (const auto& d : includeDirs) tryPath(fs::path(d) / name);
+                        if (!hit.empty()) {
+                            std::string expanded;
+                            if (!expandIncludeFile(hit.u8string(), includeDirs,
+                                                   seen, expanded, err))
+                                return false;
+                            out += expanded;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out += line;
+        out += '\n';
+    }
+    return true;
+}
+
+bool expandLocalIncludes(const std::string& path,
+                         const std::vector<std::string>& includeDirs,
+                         std::string& out, std::string& err) {
+    std::set<std::string> seen;
+    return expandIncludeFile(path, includeDirs, seen, out, err);
 }
 
 bool writeTextOut(const std::string& out, const std::string& text, std::string& err) {
@@ -117,7 +186,7 @@ void emitDiag(const JobOptions& job, const std::string& input,
 bool compileToObject(const std::string& input, const JobOptions& job,
                      ObjImage& obj, std::string& err) {
     std::string src;
-    if (!readSource(input, src, err)) return false;
+    if (!expandLocalIncludes(input, job.includes, src, err)) return false;
     NFront front;
     if (!front.parse(src, err, false)) { formatFrontError(job, front, input, err); printSubset(job); return false; }
     X64 as;
@@ -142,7 +211,7 @@ bool compileToObject(const std::string& input, const JobOptions& job,
 
 int compileOne(const std::string& input, const JobOptions& job, std::string& err) {
     std::string src;
-    if (!readSource(input, src, err)) return 2;
+    if (!expandLocalIncludes(input, job.includes, src, err)) return 2;
 
     if (job.preprocess) {
         std::fprintf(stderr, "mycl: note: -E emits the current source text; no external preprocessor\n");
@@ -277,7 +346,9 @@ int runNativeBuild(const JobOptions& job) {
     if (!job.compileOnly && !job.assembleOnly && !job.preprocess &&
         !job.syntaxOnly && !job.checkOnly) {
         std::vector<ObjImage> objs;
-        for (const auto& input : job.inputs) {
+        size_t inputCount = job.inputs.size();
+        for (size_t inputIdx = 0; inputIdx < inputCount; ++inputIdx) {
+            std::string input = job.inputs[inputIdx];
             std::string err;
             ObjImage obj;
             if (isObjectInput(input)) {
@@ -285,9 +356,11 @@ int runNativeBuild(const JobOptions& job) {
                     emitDiag(job, input, err, true);
                     return 2;
                 }
-            } else if (!compileToObject(input, job, obj, err)) {
-                emitDiag(job, input, err, true);
-                return 2;
+            } else {
+                if (!compileToObject(input, job, obj, err)) {
+                    emitDiag(job, input, err, true);
+                    return 2;
+                }
             }
             objs.push_back(std::move(obj));
         }

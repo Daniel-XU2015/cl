@@ -10,10 +10,10 @@
 namespace robust {
 
 // A 1 MB single token must be accepted; larger whole inputs are rejected.
-constexpr size_t MaxInputBytes = 32u * 1024u * 1024u;
-constexpr size_t MaxTokenBytes = 4u * 1024u * 1024u;
-constexpr size_t MaxTokenCount = 2000000u;
-constexpr size_t MaxNestingDepth = 4096u;
+constexpr size_t MaxInputBytes = 32 * 1024 * 1024;
+constexpr size_t MaxTokenBytes = 4 * 1024 * 1024;
+constexpr size_t MaxTokenCount = 2000000;
+constexpr size_t MaxNestingDepth = 4096;
 
 // Stricter budgets used by the fuzzer so a pathological case cannot make a
 // single iteration take unbounded time. The formatter enforces this too.

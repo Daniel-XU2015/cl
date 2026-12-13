@@ -900,7 +900,8 @@ void emitDllMainStub(X64& as) {
 //     argv[0] keeps its quotes stripped, like the MSVC CRT does.
 //   * HeapAlloc failure exits cleanly instead of storing through NULL.
 // Register map: RBX=raw cmdline, R15=heap, R12=cmd buffer, R13=argv array,
-//   RSI=read cursor, RDI=write cursor, R9=argc, R10/R11=scratch.
+//   RSI=read cursor, RDI=write cursor, R14=argc (nonvolatile across calls),
+//   R10/R11=scratch.
 void emitStartupStub(X64& as) {
     as.mark("__mycl_start");
     as.push(Reg::RBP);
@@ -974,7 +975,7 @@ void emitStartupStub(X64& as) {
     // ---- split into argv; R10 = in-quotes flag ----
     as.movRR(Reg::RSI, Reg::R12);
     as.movRR(Reg::R8, Reg::R13);            // argv base
-    as.xorRR(Reg::R9, Reg::R9);             // argc
+    as.xorRR(Reg::R14, Reg::R14);             // argc
 
     as.mark(".Ls_next");
     // skip whitespace
@@ -997,14 +998,14 @@ void emitStartupStub(X64& as) {
     as.mark(".Ls_token_start");
     // argc cap check
     as.movEI(Reg::R10, kArgvCap);
-    as.cmpRR(Reg::R9, Reg::R10);
+    as.cmpRR(Reg::R14, Reg::R10);
     as.jcc("ae", ".Ls_done");
     // argv[argc] = cursor (in-place NUL-terminated token)
-    as.movRR(Reg::RDX, Reg::R9);
+    as.movRR(Reg::RDX, Reg::R14);
     as.shlRI(Reg::RDX, 3);
     as.addRR(Reg::RDX, Reg::R8);
     as.movMR(Reg::RDX, 0, Reg::RSI);
-    as.addRI(Reg::R9, 1);
+    as.addRI(Reg::R14, 1);
     as.xorRR(Reg::R11, Reg::R11);           // in-quotes = false
 
     as.mark(".Ls_scan");
@@ -1057,12 +1058,12 @@ void emitStartupStub(X64& as) {
 
     as.mark(".Ls_done");
     as.xorRR(Reg::RAX, Reg::RAX);
-    as.movRR(Reg::RDX, Reg::R9);
+    as.movRR(Reg::RDX, Reg::R14);
     as.shlRI(Reg::RDX, 3);
     as.addRR(Reg::RDX, Reg::R8);
     as.movMR(Reg::RDX, 0, Reg::RAX);        // argv[argc] = NULL
 
-    as.movRR(Reg::RCX, Reg::R9);            // argc
+    as.movRR(Reg::RCX, Reg::R14);            // argc
     as.movRR(Reg::RDX, Reg::R8);            // argv
     as.subRI(Reg::RSP, 32);
     as.callLabel("main");

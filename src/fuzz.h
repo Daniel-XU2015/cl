@@ -3,7 +3,7 @@
 #include <string>
 
 struct FuzzOptions {
-    uint64_t seed = 0x4D59434Cu; // "MYCL"
+    uint64_t seed = 0x4D59434C; // "MYCL"
     unsigned runs = 2000;
     size_t maxLen = 8192;
     bool verbose = false;

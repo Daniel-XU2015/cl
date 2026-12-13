@@ -35,7 +35,7 @@ struct SehFunction {
 
 struct PeBuildOptions {
     uint16_t subsystem = 3;            // 3 = CUI, 2 = GUI, 8 = NATIVE (kernel driver)
-    uint64_t imageBase = 0x140000000ull;
+    uint64_t imageBase = (uint64_t)0x140000000;
     std::vector<ImportSymbol> imports;
     std::string entryLabel = "main";   // kept for diagnostics / callers
     uint32_t entryRVA = 0;             // 0 means "start of .text"

@@ -93,6 +93,18 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
   但 `==` 比较正常（两条 lowering 路径不一致）。最小复现 `/tmp/m13.cpp`
   在种子编译产物里即可见。这是 generation 2 当前最具体的下一个攻击点。
 
+### 12:40 追加：generation-2 继续收敛
+- 修复 CRT startup 的 ABI bug：`argc` 原先放在易失寄存器 `R9`，`HeapAlloc` 后会被覆盖成 1；
+  改用非易失 `R14` 保存。g1 的 `--version` / `-print-crt` 已恢复正常。
+- 修复空 `std::string` ABI：`empty()/size()/c_str()/strcmp/concat` 现在把 null 槽当作空串，
+  避免 `/print-crt` 里默认构造的 `JobOptions` string 成员崩溃。
+- 新增最小本地头文件展开（仅 `driver.h`），让 `JobOptions` / `Backend` 结构体定义进入 AST；
+  否则结构体成员全被清零，成员调用降级为 stub。
+- 修复嵌套成员类型查找 `findMember(job.inputs)`，并补上容器成员下标的 control-block 解引用。
+- 当前剩余阻塞：`JobOptions.inputs`（`vector<string>`）的成员 `push_back` / 下标最小样例
+  能编译但不保留元素内容（返回 0），generation-2 编译仍在 `runNativeBuild` 输入循环附近崩溃；
+  回归 28/28 + 52/52 + 49/49 保持全绿。
+
 ## 复现
 ```powershell
 cd mycl
