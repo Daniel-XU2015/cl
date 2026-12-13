@@ -3351,6 +3351,32 @@ ExprPtr NFront::parsePrimary() {
         e->line = t->line;
         return e;
     }
+    // MSVC va_arg(ap, TYPE) expands to __crt_va_arg(ap, TYPE). The second
+    // argument is a type, not an expression, so the normal call parser fails.
+    // Lower it to a builtin that reads 8 bytes from the va_list and advances it.
+    if (t->ident && (t->text == "__crt_va_arg" || t->text == "va_arg")) {
+        ++pos_;
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::BuiltinCall;
+        e->name = "__va_arg";
+        e->line = t->line;
+        if (at("(")) {
+            ++pos_;
+            ExprPtr ap = parseAssignment();   // ap expression
+            // Skip the type argument up to the matching ')'.
+            int depth = 0;
+            while (peek() && !at("<eof>")) {
+                if (at("(")) { ++depth; ++pos_; continue; }
+                if (at(")")) {
+                    if (depth == 0) { ++pos_; break; }
+                    --depth; ++pos_; continue;
+                }
+                ++pos_;
+            }
+            if (ap) e->args.push_back(std::move(ap));
+        }
+        return e;
+    }
     if (at("{")) {
         ++pos_;
         auto e = std::make_unique<Expr>();
@@ -3716,6 +3742,18 @@ void NFront::emitHeapFree(X64& as, const Expr* ptr) {
 
 void NFront::emitBuiltin(X64& as, const Expr& e, const std::string& nameOverride) {
     const std::string name = nameOverride.empty() ? e.name : nameOverride;
+    if (name == "__va_arg") {
+        // va_arg(ap, T): read 8 bytes from the va_list pointer and advance it.
+        if (e.args.empty()) { as.xorRR(Reg::RAX, Reg::RAX); return; }
+        const Expr& ap = *e.args[0];
+        emitAddr(as, ap);                    // RAX = &ap
+        as.movRR(Reg::RCX, Reg::RAX);        // RCX = &ap
+        as.movRM(Reg::RDX, Reg::RCX, 0);     // RDX = ap (char* into varargs)
+        as.movRM(Reg::RAX, Reg::RDX, 0);     // RAX = *(ap) -> result
+        as.addRI(Reg::RDX, 8);               // one 8-byte slot per x64 vararg
+        as.movMR(Reg::RCX, 0, Reg::RDX);     // ap += 8
+        return;
+    }
     if (name == "__make_unique") {
         emitHeapAlloc(as, 256);
         return;

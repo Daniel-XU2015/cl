@@ -3,6 +3,7 @@
 #include "robust.h"
 #include <cctype>
 #include <cstring>
+#include <cstdio>
 
 namespace {
 
