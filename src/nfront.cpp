@@ -227,6 +227,17 @@ static std::string mangleName(std::string s) {
     return s;
 }
 
+// Out-of-line getters: mycl compiles its own sources without a preprocessor,
+// so inline bodies in nfront.h never reach the obj symbol table and calls
+// such as front.rdata() become unresolved stubs in generation 1.
+size_t NFront::functionCount() const { return funcs_.size(); }
+const std::vector<uint8_t>& NFront::rdata() const { return rdata_; }
+const std::vector<std::pair<std::string, uint32_t>>& NFront::dataLabels() const { return dataLabels_; }
+const std::vector<std::pair<uint32_t, std::string>>& NFront::dataFixups() const { return dataFixups_; }
+bool NFront::usesHeap() const { return usesHeap_; }
+const std::vector<SehFunction>& NFront::sehFunctions() const { return sehFunctions_; }
+bool NFront::hasSeh() const { return !sehFunctions_.empty(); }
+
 void NFront::fail(const std::string& msg) {
     if (!err_.empty()) return;
     const Tok* t = peek();
@@ -697,7 +708,13 @@ const NFront::MemberDef* NFront::findMember(const Expr* e) const {
             owner = g->typeName;
         }
     }
-    const StructDef* sd = findStruct(owner);
+    // Reference parameters carry their declared type (e.g. `const JobOptions&`),
+    // so strip cv-qualifiers before looking up the struct definition. Without
+    // this, `job.crtMode.empty()` falls back to an unresolved external stub.
+    std::string ownerType = owner;
+    while (ownerType.rfind("const ", 0) == 0) ownerType.erase(0, 6);
+    while (ownerType.rfind("volatile ", 0) == 0) ownerType.erase(0, 9);
+    const StructDef* sd = findStruct(baseTypeName(ownerType));
     if (!sd) return nullptr;
     for (const auto& m : sd->members)
         if (m.name == e->name) return &m;
@@ -1786,10 +1803,12 @@ bool NFront::parseFunctionAfterType(const std::string& typeName, const std::stri
     parseArrayLens_.clear();
     if (!expect("(")) return false;
     std::vector<std::string> params;
+    std::vector<std::string> paramTypes;
     std::vector<int> paramFuncPtr;
     std::string paramSig; // coarse signature for ctor overload mangling
     if (isMethod) {
         params.push_back("this");
+        paramTypes.push_back(className);
         paramFuncPtr.push_back(0);
         parseLocalSizes_["this"] = 8;
     }
@@ -1841,6 +1860,7 @@ bool NFront::parseFunctionAfterType(const std::string& typeName, const std::stri
                     const Tok* fp = peek();
                     if (!fp || !fp->ident) { fail("expected function pointer name"); return false; }
                     params.push_back(fp->text);
+                    paramTypes.push_back(pt);
                     paramFuncPtr.push_back(1);
                     parseLocalSizes_[fp->text] = 8;
                     ++pos_;
@@ -1858,6 +1878,7 @@ bool NFront::parseFunctionAfterType(const std::string& typeName, const std::stri
                     const Tok* p = peek();
                     if (!p || !p->ident) { fail("expected parameter name"); return false; }
                     params.push_back(p->text);
+                    paramTypes.push_back(pt);
                     paramFuncPtr.push_back(refKind ? refKind : (objectRef ? 2 : 0));
                     parseLocalSizes_[p->text] = 8;
                     ++pos_;
@@ -1975,6 +1996,7 @@ bool NFront::parseFunctionAfterType(const std::string& typeName, const std::stri
     bool isCtor = !className.empty() && sourceName == baseTypeName(className);
     if (isCtor && !paramSig.empty()) fn.label += "@" + paramSig;
     fn.params = params;
+    fn.paramTypes = paramTypes;
     fn.paramFuncPtr = paramFuncPtr;
     fn.body = std::move(body);
     fn.className = className;
@@ -3222,9 +3244,11 @@ ExprPtr NFront::parseLambda() {
     fn.label = helper;
     fn.className = structName;
     fn.params.push_back("this");
+    fn.paramTypes.push_back(structName);
     fn.paramFuncPtr.push_back(0);
     for (size_t i = 0; i < params.size(); ++i) {
         fn.params.push_back(params[i]);
+        fn.paramTypes.push_back("int");
         fn.paramFuncPtr.push_back(0);
     }
     fn.body = std::move(body);
@@ -5146,13 +5170,19 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
             // object. Mark isRef so emitAddr(Var) loads the pointer (for `.`
             // access). Keep a representative type name for method lowering:
             // container refs need push_back/size to map to builtins.
-            std::string refType = "int";
+            std::string refType = (i < fn.paramTypes.size() && !fn.paramTypes[i].empty())
+                                      ? fn.paramTypes[i] : "int";
             bool refContainer = false;
             if (kind == 3) { refType = "vector"; refContainer = true; }
             else if (kind == 4) { refType = "string"; refContainer = true; }
             else if (kind == 5) { refType = "unordered_map"; refContainer = true; }
             else if (kind == 6) { refType = "unique_ptr"; refContainer = true; }
-            declareLocal(p, 1, refType, 8, true, false, false, false, refContainer);
+            // A T& reference already holds the object's address. Marking the
+            // local as a struct prevents emitExpr(Var) from dereferencing that
+            // address again, and keeps member type lookup working through
+            // findMember() (e.g. job.crtMode.empty() in printCrtInfo).
+            bool refStruct = !refContainer && memberCount(baseTypeName(refType)) > 0;
+            declareLocal(p, 1, refType, 8, true, false, false, refStruct, refContainer);
             slot = slotOf(p);
         } else {
             slot = declareSlot(p, isThis ? fn.className : "int", 1, 8, true, false, false);

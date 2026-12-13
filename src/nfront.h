@@ -79,6 +79,7 @@ struct Function {
     std::string name;                // source-level name
     std::string label;               // emitted symbol (mangled for methods)
     std::vector<std::string> params;
+    std::vector<std::string> paramTypes;  // declared types, needed for T& member lookup
     std::vector<int> paramFuncPtr;   // 1 for function-pointer parameters
     StmtPtr body;
     std::string className;           // non-empty for member functions
@@ -96,7 +97,9 @@ public:
     // PE entry RVA 0x1000 lands on main.
     bool emit(X64& as, std::string& err);
 
-    size_t functionCount() const { return funcs_.size(); }
+    // Kept out-of-line so self-hosting emits NFront_* symbols; inline bodies
+    // in headers are invisible to mycl's frontend (no #include expansion).
+    size_t functionCount() const;
 
     // Formats the last error (err after parse()/emit() returned false) using
     // the requested diagnostic style. `input` is the source path for context.
@@ -105,13 +108,13 @@ public:
     // Static data destined for .rdata. dataLabels are byte offsets inside
     // rdata(); dataFixups are 8-byte pointer slots that need the resolved
     // RVA of another label patched by the PE builder.
-    const std::vector<uint8_t>& rdata() const { return rdata_; }
-    const std::vector<std::pair<std::string, uint32_t>>& dataLabels() const { return dataLabels_; }
-    const std::vector<std::pair<uint32_t, std::string>>& dataFixups() const { return dataFixups_; }
-    bool usesHeap() const { return usesHeap_; }
+    const std::vector<uint8_t>& rdata() const;
+    const std::vector<std::pair<std::string, uint32_t>>& dataLabels() const;
+    const std::vector<std::pair<uint32_t, std::string>>& dataFixups() const;
+    bool usesHeap() const;
     // __try/__except regions for table-driven SEH (.pdata/.xdata generation).
-    const std::vector<SehFunction>& sehFunctions() const { return sehFunctions_; }
-    bool hasSeh() const { return !sehFunctions_.empty(); }
+    const std::vector<SehFunction>& sehFunctions() const;
+    bool hasSeh() const;
 
 private:
     struct Tok {

@@ -136,7 +136,8 @@ static bool fuzzCheck(const std::string& src, const std::string& tag,
 
 int runFuzz(const FuzzOptions& opt) {
     FormatStyle st;
-    robust::Rng rng(opt.seed);
+    robust::Rng rng;
+    rng.s_ = opt.seed ? opt.seed : (uint64_t)0x9E3779B97F4A7C15;
     unsigned checked = 0, graceful = 0, errors = 0, idemFail = 0;
 
 

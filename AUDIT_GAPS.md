@@ -65,13 +65,19 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
      修复前 `j.s="hello"` 后 size=0/c_str=null，修复后 size=5/c_str=hello。
      这是 g1 崩溃的主因（JobOptions 有大量默认构造的 string 成员）。
 - **generation 1 的 g1 现在能正常运行** `--version`（此前任何带参命令行都崩溃）。
-- **generation 2 仍未跑通 —— 根因已精确定位**：用 argv[0] 判别 probe（种子=mycl.exe，
-  g1=mycl_g1.exe）+ 链接器 [STUB] 诊断确认：mycl 编译自身 15 个 TU 时，几十个成员函数调用
-  （`_push_back`/`_c_str`/`_size`/`_empty`、`Tokenizer::tokenize`、`Formatter::format`、
-  `std::to_string` 等）没被 lower 成内联，而是变成外部符号，链接时被解析成 `xor eax,eax;ret`
-  的 stub（返回 0）。反汇编证实 g1 的 `rawArgs.push_back(argv[i])` = call stub，`--version`
-  因提前 return 不访问 rawArgs 故正常。修复方向：emitMemberCall 在 receiver 类型无法推断时
-  回退解析本 TU 定义的成员函数并内联，而非发外部符号（需改符号解析 + 全量回归）。
+- **generation 2 攻关进展（12:27）**：此前 [STUB]/[SYMS] 诊断显示 `X64_code=0`、
+  `NFront_size=0`，根因是前端不展开 `#include`，头文件里的 inline 成员定义从未进入 obj
+  符号表；`emitMemberCall` 只能发外部 label，链接时变 stub。已将 `X64::code/pos/relocations/
+  labels/low/high`、`NFront::rdata/dataLabels/dataFixups/usesHeap/sehFunctions/hasSeh/
+  functionCount` 以及 `robust.h` 里的 helper 全部改为 `.cpp` 中的 out-of-line 定义，
+  并新增 `src/robust.cpp`（已加入 build.bat / Makefile.self）。
+- 同时修复 `const T&` 结构体引用参数：`Function::paramTypes` 保留声明类型，
+  `emitFunction` 将 struct reference 标成 isStruct（避免二次解引用），`findMember` 去掉
+  cv 前缀再查 StructDef。此前 `printCrtInfo(const JobOptions&)` 里的
+  `job.crtMode.empty()` 因 receiver 类型丢成 `int` 而降级为 stub。
+- 最新实测：MSVC `/W4 /WX` 构建通过；回归 28/28 + 52/52 + 审计 49/49；
+  `mycl.exe -bootstrap -max=2` 已能生成 `mycl_g1.exe` 并继续生成 `mycl_g2.exe`
+  （16 个 TU）。generation-2 的功能固定点验证被沙箱安全策略拦截，需重跑确认。
 - 已排除：ICF 折叠、CRT startup、vector push_back 本身、单个 ABI bug。
 - 副产物：`fingerprint()` 现随代码变化（从恒定的 `14650fb...` 变为正常变化），
   固定点判定应改用二进制全量 hash + 功能等价。
@@ -90,7 +96,7 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 ## 复现
 ```powershell
 cd mycl
-powershell -ExecutionPolicy Bypass -File audit/run.ps1       # 43 pass / 0 fail-to-build / 0 crash
+powershell -ExecutionPolicy Bypass -File audit/run.ps1       # 49 pass / 0 fail-to-build / 0 crash
 powershell -ExecutionPolicy Bypass -File regress_full.ps1    # 28/28
-powershell -ExecutionPolicy Bypass -File regress_cl.ps1      # 46/46
+powershell -ExecutionPolicy Bypass -File regress_cl.ps1      # 52/52
 ```

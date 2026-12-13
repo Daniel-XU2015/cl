@@ -23,7 +23,7 @@ class X64 {
 public:
     // --- labels / fixups ---
     void mark(const std::string& label);           // bind label to current pos
-    size_t pos() const { return code_.size(); }
+    size_t pos() const;
     void bind(const std::string& label, size_t target);
     std::vector<uint8_t> link();                   // patch all relocations
 
@@ -79,17 +79,20 @@ public:
     void movByteRM(Reg dst8, Reg base, int32_t disp); // movzx r32/r8, byte [base+disp]
     void movByteMR(Reg base, int32_t disp, Reg src8); // mov byte [base+disp], r8
 
-    const std::vector<uint8_t>& code() const { return code_; }
-    const std::vector<Reloc>& relocations() const { return relocs_; }
-    const std::unordered_map<std::string, size_t>& labels() const { return labels_; }
+    // Out-of-line on purpose: mycl's frontend does not expand #include, so
+    // inline bodies in headers never enter the obj symbol table during
+    // self-hosting and calls lower to unresolved stubs.
+    const std::vector<uint8_t>& code() const;
+    const std::vector<Reloc>& relocations() const;
+    const std::unordered_map<std::string, size_t>& labels() const;
 
 private:
     void rex(bool w, bool r, bool x, bool b);
     void modrm(uint8_t mod, uint8_t reg, uint8_t rm);
     void disp32(int32_t d);
     void rel32Field(const std::string& label, int addend, bool rip);
-    static uint8_t low(Reg r) { return (uint8_t)r & 7; }
-    static bool high(Reg r) { return (uint8_t)r >= 8; }
+    static uint8_t low(Reg r);
+    static bool high(Reg r);
 
     std::vector<uint8_t> code_;
     std::unordered_map<std::string, size_t> labels_;

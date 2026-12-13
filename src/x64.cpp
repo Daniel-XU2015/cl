@@ -4,6 +4,16 @@
 #include <cstring>
 #include <limits>
 
+// Out-of-line definitions for header-declared helpers. These must live in a
+// .cpp so mycl's self-host frontend (which ignores #include) emits real obj
+// symbols instead of unresolved stubs for X64_low/X64_high/X64_code/...
+uint8_t X64::low(Reg r) { return (uint8_t)r & 7; }
+bool X64::high(Reg r) { return (uint8_t)r >= 8; }
+size_t X64::pos() const { return code_.size(); }
+const std::vector<uint8_t>& X64::code() const { return code_; }
+const std::vector<Reloc>& X64::relocations() const { return relocs_; }
+const std::unordered_map<std::string, size_t>& X64::labels() const { return labels_; }
+
 void X64::rex(bool w, bool r, bool x, bool b) {
     uint8_t v = 0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (x ? 2 : 0) | (b ? 1 : 0);
     code_.push_back(v);
