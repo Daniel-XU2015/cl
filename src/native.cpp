@@ -220,7 +220,7 @@ int compileOne(const std::string& input, const JobOptions& job, std::string& err
     // Kernel drivers live in the system image region (0x1C0000000), not the
     // user-mode 0x140000000 base. Using a user base makes the kernel loader
     // reject the image with STATUS_INSUFFICIENT_RESOURCES.
-    if (job.driverMode) po.imageBase = 0x1C0000000ull;
+    if (job.driverMode) po.imageBase = (uint64_t)0x1C0000000;
     po.entryLabel = job.driverMode ? "DriverEntry" : "main";
     po.entryRVA = 0x1000;
     po.dll = job.dllMode || job.shared;
@@ -285,7 +285,7 @@ int runNativeBuild(const JobOptions& job) {
     // IMAGE_SUBSYSTEM_NATIVE_WINDOWS (EFI/early-boot) and fails kernel load
     // with STATUS_INSUFFICIENT_RESOURCES (sc start error 1450).
     po.subsystem = job.driverMode ? 1 : (job.guiSubsystem ? 2 : 3);
-    if (job.driverMode) po.imageBase = 0x1C0000000ull;  // kernel image region
+    if (job.driverMode) po.imageBase = (uint64_t)0x1C0000000;  // kernel image region
     po.entryLabel = job.driverMode ? "DriverEntry" : "main";
         po.entryRVA = 0x1000;
         po.dll = job.dllMode || job.shared;
