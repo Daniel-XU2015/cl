@@ -2,25 +2,15 @@
 # Usage from the project root:
 #   mycl -make -f Makefile.self self
 CC = mycl.exe
-SRC = src/main.cpp src/tokenizer.cpp src/formatter.cpp src/driver.cpp src/make.cpp src/pe.cpp src/seh.cpp src/bootstrap.cpp src/dbg.cpp src/fuzz.cpp src/x64.cpp src/pegen.cpp src/native.cpp src/nfront.cpp src/wdk.cpp src/robust.cpp
+SRC = src/main.cpp src/tokenizer.cpp src/formatter.cpp src/driver.cpp src/make.cpp src/pe.cpp src/seh.cpp src/dbg.cpp src/fuzz.cpp src/x64.cpp src/pegen.cpp src/native.cpp src/nfront.cpp src/wdk.cpp src/robust.cpp
 CFLAGS = -O2 -std=c++17
 
-.PHONY: self self2 clean loop mini native wdkcheck wdm kmdf kmdf_mycl class
+.PHONY: self clean mini native wdkcheck wdm kmdf kmdf_mycl class
 
 self: mycl_boot.exe
 
 mycl_boot.exe: $(SRC)
 	$(CC) $(CFLAGS) $(SRC) -o mycl_boot.exe
-
-# Fixed point: the boot compiler recompiles itself
-self2: mycl_boot2.exe
-
-mycl_boot2.exe: mycl_boot.exe $(SRC)
-	mycl_boot.exe $(CFLAGS) $(SRC) -o mycl_boot2.exe
-
-# One-command multi-generation self-hosting loop (stops at a fixed point)
-loop:
-	$(CC) -bootstrap
 
 # Pure mycl backend smoke test: no cl.exe / clang / gcc at runtime.
 native:

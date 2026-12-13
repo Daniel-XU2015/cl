@@ -9,7 +9,7 @@ if errorlevel 1 (
 )
 cl /nologo /EHsc /std:c++17 /utf-8 /O2 /GL /Gy /Gw /Oi /Ot /W4 /WX /permissive- /guard:cf /sdl /D_CRT_SECURE_NO_WARNINGS /Fe:mycl.exe ^
    src\main.cpp src\tokenizer.cpp src\formatter.cpp src\driver.cpp src\make.cpp ^
-   src\pe.cpp src\seh.cpp src\bootstrap.cpp src\dbg.cpp src\fuzz.cpp ^
+   src\pe.cpp src\seh.cpp src\dbg.cpp src\fuzz.cpp ^
    src\x64.cpp src\pegen.cpp src\native.cpp src\nfront.cpp src\wdk.cpp src\robust.cpp ^
    /link /LTCG
 if errorlevel 1 exit /b 1

@@ -1,5 +1,4 @@
 // main.cpp - mycl: a cl/clang-style C/C++ compiler driver with -format
-#include "bootstrap.h"
 #include "dbg.h"
 #include "driver.h"
 #include "formatter.h"
@@ -167,10 +166,6 @@ static void usage() {
 "                         for kernel-mode images; -k now verifies correctness)\n"
 "\n"
 "SELF-HOSTING / CRT / DEBUG OPTIONS:\n"
-"  -bootstrap [-max=N] [-v] [-keep]\n"
-"                        Compile cl with itself generation after generation\n"
-"                        until the functional fingerprint stops changing.\n"
-"                        Promotes the fixed point to cl_boot.exe\n"
 "  -crt=mini             Freestanding CRT subset: /NODEFAULTLIB +\n"
 "                        /ENTRY:mini_crt_start; links mini_crt.obj + Kernel32\n"
 "  -g=pdb                PDB debug info (cl /Zi, default when -g is given)\n"
@@ -739,22 +734,6 @@ int main(int argc, char** argv) {
             if (a == "-v") { fuzzOpt.verbose = true; continue; }
         }
         if (fuzzMode) return runFuzz(fuzzOpt);
-    }
-
-    // -bootstrap mode: multi-generation self-hosting loop.
-    {
-        bool bootstrapMode = false;
-        BootstrapOptions bootOpt;
-        for (size_t k = 0; k < rawArgs.size(); ++k) {
-            const std::string& a = rawArgs[k];
-            if (a == "-bootstrap" || a == "--bootstrap" || a == "/bootstrap") {
-                bootstrapMode = true; continue;
-            }
-            if (a.rfind("-max=", 0) == 0) { bootOpt.maxGenerations = std::atoi(a.substr(5).c_str()); continue; }
-            if (a == "-keep") { bootOpt.keepAll = true; continue; }
-            if (a == "-v" || a == "--verbose") { bootOpt.verbose = true; continue; }
-        }
-        if (bootstrapMode) return runBootstrap(bootOpt);
     }
 
     // -wdm-check: WDK manifest preflight (no input files needed).

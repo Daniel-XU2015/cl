@@ -52,35 +52,11 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - `scoped_enum`：探针期望值已修正，`(int)E::B == 2` 是正确 C++ 行为。
 - `try_catch`：单函数内可用；跨帧展开仍有限。
 
-## 自举状态（generation-2 攻坚进展）
-- generation 1（mycl 编译自身）稳定产出 `mycl_g1.exe`。
-- **本轮定位并修复了 4 个真实的容器/引用 ABI bug**（都用最小复现验证修前/修后）：
-  1. `vector<T>& out` 丢失容器类型 → push_back 走错路径：paramFuncPtr 扩展
-     引用类型编码（3=vector/4=string/5=map/6=unique），保留容器类型名。
-  2. 容器引用下标 `v[i]` 少解引用一层 data 指针（读到 size/capacity）：
-     emitAddr(Index) 对 isRef+isContainer 的 base 追加一次 load。
-  3. `const T& a = v[i]` 引用绑定子槽错误 → 降级为值拷贝。
-  4. **结构体 string 成员方法**：`obj.s.size()/c_str()` 走错普通成员路径
-     （recvType 取了外层结构体类型）：emitMemberCall 从 MemberDef 取成员类型。
-     修复前 `j.s="hello"` 后 size=0/c_str=null，修复后 size=5/c_str=hello。
-     这是 g1 崩溃的主因（JobOptions 有大量默认构造的 string 成员）。
-- **generation 1 的 g1 现在能正常运行** `--version`（此前任何带参命令行都崩溃）。
-- **generation 2 攻关进展（12:27）**：此前 [STUB]/[SYMS] 诊断显示 `X64_code=0`、
-  `NFront_size=0`，根因是前端不展开 `#include`，头文件里的 inline 成员定义从未进入 obj
-  符号表；`emitMemberCall` 只能发外部 label，链接时变 stub。已将 `X64::code/pos/relocations/
-  labels/low/high`、`NFront::rdata/dataLabels/dataFixups/usesHeap/sehFunctions/hasSeh/
-  functionCount` 以及 `robust.h` 里的 helper 全部改为 `.cpp` 中的 out-of-line 定义，
-  并新增 `src/robust.cpp`（已加入 build.bat / Makefile.self）。
-- 同时修复 `const T&` 结构体引用参数：`Function::paramTypes` 保留声明类型，
-  `emitFunction` 将 struct reference 标成 isStruct（避免二次解引用），`findMember` 去掉
-  cv 前缀再查 StructDef。此前 `printCrtInfo(const JobOptions&)` 里的
-  `job.crtMode.empty()` 因 receiver 类型丢成 `int` 而降级为 stub。
-- 最新实测：MSVC `/W4 /WX` 构建通过；回归 28/28 + 52/52 + 审计 49/49；
-  `mycl.exe -bootstrap -max=2` 已能生成 `mycl_g1.exe` 并继续生成 `mycl_g2.exe`
-  （16 个 TU）。generation-2 的功能固定点验证被沙箱安全策略拦截，需重跑确认。
-- 已排除：ICF 折叠、CRT startup、vector push_back 本身、单个 ABI bug。
-- 副产物：`fingerprint()` 现随代码变化（从恒定的 `14650fb...` 变为正常变化），
-  固定点判定应改用二进制全量 hash + 功能等价。
+## 自举状态
+
+- generation 1（mycl 编译自身一次）可产出可运行的 `mycl_boot.exe`。
+- 多代自举和 generation-2 固定点检测未随本版本发布；`-bootstrap` 模式、
+  `Makefile.self` 的 `loop`/`self2` 目标及相关文件已移除。
 
 ### 本轮追加修复（参数前缀/大小写 + 更多 ABI）
 - **cl 参数前缀互换与大小写通用**：`normalizeClArgs` 现用 `ciEq`/`ciStarts`
@@ -89,22 +65,6 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
   （堆分配 + 逐字节拷贝），此前是数值加法 `addRR` 导致崩溃。
 - **窄存储**：`emitAssign` 按 elemScale 决定写入宽度，修复 `s[i]=ch` 写 8 字节
   覆盖相邻字符的问题（`elemScale(Index)` 对 string 元素返回 1）。
-- **剩余阻塞（新定位）**：g1 里 `vector<string>` 元素的 `c_str()`/`size()` 为 null/0，
-  但 `==` 比较正常（两条 lowering 路径不一致）。最小复现 `/tmp/m13.cpp`
-  在种子编译产物里即可见。这是 generation 2 当前最具体的下一个攻击点。
-
-### 12:40 追加：generation-2 继续收敛
-- 修复 CRT startup 的 ABI bug：`argc` 原先放在易失寄存器 `R9`，`HeapAlloc` 后会被覆盖成 1；
-  改用非易失 `R14` 保存。g1 的 `--version` / `-print-crt` 已恢复正常。
-- 修复空 `std::string` ABI：`empty()/size()/c_str()/strcmp/concat` 现在把 null 槽当作空串，
-  避免 `/print-crt` 里默认构造的 `JobOptions` string 成员崩溃。
-- 新增最小本地头文件展开（仅 `driver.h`），让 `JobOptions` / `Backend` 结构体定义进入 AST；
-  否则结构体成员全被清零，成员调用降级为 stub。
-- 修复嵌套成员类型查找 `findMember(job.inputs)`，并补上容器成员下标的 control-block 解引用。
-- 当前剩余阻塞：`JobOptions.inputs`（`vector<string>`）的成员 `push_back` / 下标最小样例
-  能编译但不保留元素内容（返回 0），generation-2 编译仍在 `runNativeBuild` 输入循环附近崩溃；
-  回归 28/28 + 52/52 + 49/49 保持全绿。
-
 ## 复现
 ```powershell
 cd mycl

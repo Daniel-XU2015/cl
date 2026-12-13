@@ -59,15 +59,12 @@ supply the include paths explicitly with `-I`/`INCLUDE`.
 ### Self-hosting
 
 ```bat
-:: Compile mycl with itself -> mycl_boot.exe, then iterate to a fixed point
+:: Compile mycl with itself -> mycl_boot.exe
 mycl.exe -make -f Makefile.self self
-mycl.exe -bootstrap -max=2
 ```
 
-Generation 1 (the compiler compiled by itself) builds and runs. Reaching a
-verified generation-2 fixed point is **in progress** — see
-[`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the current status and the remaining ABI
-issues being worked on.
+The compiler can compile itself once (generation 1). Multi-generation
+self-hosting and generation-2 fixed-point detection are not shipped.
 
 ### Verification
 
@@ -176,11 +173,10 @@ mycl.exe -k wdm_minimal.sys        :: 合规检查
 
 ```bat
 mycl.exe -make -f Makefile.self self
-mycl.exe -bootstrap -max=2
 ```
 
-第 1 代（编译器编译自身）已能构建并运行。达成经验证的 generation-2 固定点
-**仍在进行中**——当前状态与待攻的 ABI 问题见 [`AUDIT_GAPS.md`](AUDIT_GAPS.md)。
+编译器可以编译自身一次（第 1 代）。多代自举与 generation-2 固定点检测不随
+本版本发布。
 
 ### 验证
 
