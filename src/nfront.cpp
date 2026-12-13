@@ -1225,6 +1225,11 @@ bool NFront::parseStructOrClass() {
         bool isPtr = false, isRef = false;
         while (at("*")) { isPtr = true; ++pos_; }
         while (at("&") || at("&&")) { isRef = true; ++pos_; }
+        // Calling convention after a pointer return type: `void* __stdcall f()`.
+        // parseTypeName stops before '*', so the decorator here was not skipped.
+        if (at("__stdcall") || at("__cdecl") || at("__fastcall") ||
+            at("__thiscall") || at("__vectorcall") || at("__declspec"))
+            skipMsvcDecorators();
         const Tok* member = peek();
         if (member && member->text == "operator") {
             ++pos_;
@@ -1607,6 +1612,10 @@ bool NFront::parseProgram() {
         bool isPtr = false, isRef = false;
         while (at("*")) { isPtr = true; ++pos_; }
         while (at("&") || at("&&")) { isRef = true; ++pos_; }
+        // Calling convention after a pointer return type: `void* __stdcall f()`.
+        if (at("__stdcall") || at("__cdecl") || at("__fastcall") ||
+            at("__thiscall") || at("__vectorcall") || at("__declspec"))
+            skipMsvcDecorators();
 
         std::string qualified = parseQualifiedName();
         if (!err_.empty()) return false;
@@ -3919,6 +3928,7 @@ void NFront::emitCall(X64& as, const Expr& e) {
     }
 
     bool lambdaCall = false;
+    bool delegating = (e.op == "ctor_delegate");
     std::string label;
     if (e.expr) {
         lambdaCall = true;
@@ -3938,12 +3948,27 @@ void NFront::emitCall(X64& as, const Expr& e) {
             }
         }
         if (!lambdaCall) label = resolveFunctionLabel(e.name);
+        // Delegating ctor `A() : A(42)` resolves name "A::A", but the target
+        // constructor's label carries a parameter-signature suffix (A_A@i).
+        // Find that overload by prefix when exact resolution failed.
+        if (delegating) {
+            bool found = false;
+            for (const auto& f : funcs_) if (f.label == label) { found = true; break; }
+            if (!found) {
+                std::string base = label;
+                size_t cc = base.rfind("::");
+                if (cc != std::string::npos) base = base.substr(cc + 2);
+                std::string prefix = mangleName(base) + "_" + mangleName(base) + "@";
+                for (const auto& f : funcs_) {
+                    if (f.label.rfind(prefix, 0) == 0) { label = f.label; break; }
+                }
+            }
+        }
     }
 
     // A closure or delegating constructor consumes RCX (the hidden this
     // pointer), so user arguments start in RDX and only three are passed in
     // registers.
-    bool delegating = (e.op == "ctor_delegate");
     bool hiddenThis = lambdaCall || delegating;
     if (lambdaCall) {
         if (e.expr) emitExpr(as, *e.expr);
