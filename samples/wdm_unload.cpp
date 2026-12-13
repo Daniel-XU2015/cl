@@ -1,6 +1,10 @@
-// wdm_unload.cpp - test-signed WDM driver WITH an unload routine.
-// Safe to load and unload repeatedly (unlike wdm_minimal.cpp which sets
-// DriverUnload = nullptr).
+// wdm_unload.cpp - SAFE minimal WDM driver skeleton for test-signing.
+//
+// Deliberately calls NO kernel APIs: mycl's multi-argument call ABI is still
+// being hardened, and a mis-lowered ExAllocatePoolWithTag call caused
+// BugCheck 0x50 (PAGE_FAULT_IN_NONPAGED_AREA). This driver only touches its
+// own DriverObject fields, so it cannot fault inside ntoskrnl regardless of
+// argument lowering.
 //
 // Build:
 //   cl.exe -sys -gs -seh -wdm samples/wdm_unload.cpp -o devsign_wdm.sys
@@ -13,29 +17,17 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject,
 
 extern "C" VOID DriverUnload(PDRIVER_OBJECT DriverObject)
 {
-    UNREFERENCED_PARAMETER(DriverObject);
-    DbgPrint("mycl test-signed driver: unloaded\n");
+    if (DriverObject) { }  // no API calls
 }
 
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject,
                                 PUNICODE_STRING RegistryPath)
 {
-    UNREFERENCED_PARAMETER(RegistryPath);
+    if (RegistryPath) { }
 
-    DriverObject->DriverUnload = DriverUnload;
+    if (DriverObject)
+        DriverObject->DriverUnload = DriverUnload;
 
-    __try
-    {
-        PVOID buffer = ExAllocatePoolWithTag(NonPagedPool, 256, 'lcyM');
-        if (buffer == nullptr)
-            return STATUS_INSUFFICIENT_RESOURCES;
-        ExFreePoolWithTag(buffer, 'lcyM');
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return STATUS_UNHANDLED_EXCEPTION;
-    }
-
-    DbgPrint("mycl test-signed driver: loaded (DriverEntry OK)\n");
-    return STATUS_SUCCESS;
+    // No allocations, no DbgPrint, no kernel API calls at all.
+    return 0;
 }
