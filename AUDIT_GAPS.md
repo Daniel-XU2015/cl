@@ -91,6 +91,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
   `-dumpbin -all .sys`、以及 `ntoskrnl.exe!DbgPrint` 导入。
 - 修复 `-dumpbin` 被归一化误判为 `-D umpbin` 的问题。
 
+## 具体工程验收实例
+- `acceptance/msvc_full` 是仓库内真实验收工程：本地头文件、宏、`.exe`、
+  `.dll`、`.sys`、`DbgPrint("Hello Ring 0")`。
+- 一键入口：`mycl.exe -make -f Makefile.self accept`。
+- 7 项检查全部通过：exe 构建与运行返回 0、dll 构建、sys 构建、sys COMPLIANT、
+  `-dumpbin -all .sys`、`ntoskrnl.exe!DbgPrint` 导入。
+
 ## 复现
 ```powershell
 cd mycl

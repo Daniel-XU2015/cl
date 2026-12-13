@@ -70,7 +70,15 @@ mycl.exe -k wdm_dbgbprint.sys
 
 :: 7. One-command output matrix: .exe / .dll / .sys
 mycl.exe -make -f Makefile.self all_outputs
+
+:: 8. Concrete project acceptance (7 checks)
+mycl.exe -make -f Makefile.self accept
 ```
+
+The concrete acceptance project lives in `acceptance/msvc_full`. It builds
+`accept.exe`, `accept.dll`, and `accept.sys` with cl-style commands, runs the
+executable, checks the driver with `-k` and `-dumpbin -all`, and verifies the
+`ntoskrnl.exe!DbgPrint` import for `DbgPrint("Hello Ring 0")`.
 
 Driver source using `<ntddk.h>`, `<ntifs.h>` or `<wdm.h>` is compiled against
 mycl's built-in WDK shim; a full WDK/SDK install is not required for that path.
@@ -202,7 +210,15 @@ mycl.exe -k wdm_dbgbprint.sys
 
 :: 7. 一键构建三种产物：.exe / .dll / .sys
 mycl.exe -make -f Makefile.self all_outputs
+
+:: 8. 具体工程验收（7 项检查）
+mycl.exe -make -f Makefile.self accept
 ```
+
+具体验收工程位于 `acceptance/msvc_full`。它使用 cl 风格命令构建
+`accept.exe`、`accept.dll`、`accept.sys`，运行 exe，用 `-k` 和
+`-dumpbin -all` 检查驱动，并验证 `DbgPrint("Hello Ring 0")` 对应的
+`ntoskrnl.exe!DbgPrint` 导入。
 
 包含 `<ntddk.h>`、`<ntifs.h>` 或 `<wdm.h>` 的驱动源码使用 mycl 内置 WDK shim，
 这条路径不需要安装完整 WDK。使用原始 WDK SDK 头文件或 KMDF class extension
