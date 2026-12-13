@@ -23,10 +23,12 @@ devsign_*
 *.log
 *.txt
 *.bmp
-# Note: *.xml is NOT ignored here — WDK/SDK headers ship legitimate .xml
-# companion files (WABIModel.xml, winmeta.xml, ...) that must be tracked.
-# Only stray root-level debug xml is excluded:
+# Only stray root-level debug XML is excluded:
 /*.xml
+
+# Microsoft SDK/WDK headers are not redistributed in this repository.
+/wdm_headers/
+/windows_headers/
 
 # Python bytecode
 __pycache__/

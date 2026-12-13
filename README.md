@@ -31,9 +31,9 @@ executables/DLLs and kernel-mode `.sys` images.
 - **Tooling built in.** Multi-TU linking, `nmake`-style `-make`, PDB/CodeView
   debug info, `dumpbin`-like PE inspection (`-k` kernel compliance check),
   WDM/KMDF driver builds, SEH, a fuzzing mode, and a self-hosting loop.
-- **Bundled SDK headers.** The repository includes WDK 10.0.26100.0
-  (`wdm_headers/`) and Windows SDK headers (`windows_headers/`) so driver
-  samples build without a machine-wide SDK install.
+- **No bundled SDK/WDK headers.** Microsoft WDK and Windows SDK headers are not
+  redistributed here. Install Windows Kits 10 (WDK + SDK) and let the driver
+  auto-detect it, or provide include paths via `-I`/`INCLUDE`.
 
 ### Quick start
 
@@ -52,6 +52,9 @@ mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
 mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
 mycl.exe -k wdm_minimal.sys        :: compliance check
 ```
+
+Driver samples require Windows Kits 10 (WDK + SDK) to be installed, unless you
+supply the include paths explicitly with `-I`/`INCLUDE`.
 
 ### Self-hosting
 
@@ -109,9 +112,10 @@ See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
 | `samples/` | C/C++ samples, WDM/KMDF driver samples, example Makefile |
 | `regress_*.ps1` | Regression suites |
 | `Makefile.self`, `build.bat` | Host bootstrap and self-hosting build |
-| `wdm_headers/` | WDK 10.0.26100.0 headers (km/shared/um) |
-| `windows_headers/` | Windows SDK headers (um/shared/ucrt) |
 | `AUDIT_GAPS.md` | Capability audit and known limitations |
+
+Microsoft SDK/WDK headers are not bundled; install Windows Kits 10 or provide
+the include paths yourself.
 
 ### License
 
@@ -143,8 +147,9 @@ MIT — see [LICENSE](LICENSE).
 - **内置工具链**：多 TU 链接、`nmake` 风格 `-make`、PDB/CodeView 调试信息、
   类 `dumpbin` 的 PE 检查（`-k` 内核合规检查）、WDM/KMDF 驱动构建、SEH、
   模糊测试模式与自举循环。
-- **附带 SDK 头文件**：仓库内置 WDK 10.0.26100.0（`wdm_headers/`）与 Windows SDK
-  头文件（`windows_headers/`），驱动样例无需本机安装完整 SDK 即可编译。
+- **不附带 SDK/WDK 头文件**：本仓库不分发 Microsoft WDK/Windows SDK 头文件。
+  构建驱动前请安装 Windows Kits 10（WDK/SDK），让工具链自动探测，或通过
+  `-I`/`INCLUDE` 提供头文件路径。
 
 ### 快速开始
 
@@ -163,6 +168,9 @@ mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
 mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
 mycl.exe -k wdm_minimal.sys        :: 合规检查
 ```
+
+驱动样例需要本机安装 Windows Kits 10（WDK/SDK），除非通过 `-I`/`INCLUDE`
+显式提供头文件路径。
 
 ### 自举
 
@@ -212,9 +220,10 @@ placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.m
 | `samples/` | C/C++ 样例、WDM/KMDF 驱动样例、示例 Makefile |
 | `regress_*.ps1` | 回归测试集 |
 | `Makefile.self`、`build.bat` | 宿主自举与自用构建 |
-| `wdm_headers/` | WDK 10.0.26100.0 头文件（km/shared/um）|
-| `windows_headers/` | Windows SDK 头文件（um/shared/ucrt）|
 | `AUDIT_GAPS.md` | 能力审计与已知限制 |
+
+本仓库不附带 Microsoft SDK/WDK 头文件；请安装 Windows Kits 10 或自行提供
+头文件搜索路径。
 
 ### 许可证
 
