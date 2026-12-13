@@ -39,6 +39,7 @@ struct Expr {
     std::string op;                  // Binary / Unary / Logical / Member access
     ExprPtr lhs, rhs;                // Binary operands / Unary operand / Index base
     ExprPtr expr;                    // Assign rhs / Deref operand / lambda call target
+    ExprPtr placement;               // New: placement-new buffer address (optional)
     std::vector<ExprPtr> args;       // Call / MemberCall arguments
     // Lambda: captured source expressions plus the field names they initialize.
     // name  = generated call helper label
@@ -81,6 +82,7 @@ struct Function {
     std::vector<int> paramFuncPtr;   // 1 for function-pointer parameters
     StmtPtr body;
     std::string className;           // non-empty for member functions
+    bool variadic = false;           // template<typename... Ts> parameter pack
 };
 
 // ---------------- Program / Parser ----------------
@@ -195,6 +197,8 @@ private:
     int rangeForCounter_ = 0;
     int lambdaCounter_ = 0;
     int templatePackCount_ = 1; // sizeof...(pack) arity (set at call sites)
+    bool templateIsVariadic_ = false; // current template has typename.../class... pack
+    std::string packSizeLabel_;      // rdata slot holding current pack arity
     std::unordered_map<std::string, std::string> ptrDynamicType_; // B* p = &d -> p:D
     bool usesHeap_ = false;
     std::string err_;

@@ -255,6 +255,10 @@ void X64::jcc(const std::string& cc, const std::string& label) {
     else if (cc == "ge") code = 0x8D;
     else if (cc == "le") code = 0x8E;
     else if (cc == "g") code = 0x8F;
+    else if (cc == "b" || cc == "nae") code = 0x82;   // unsigned below
+    else if (cc == "ae" || cc == "nb" || cc == "nc") code = 0x83; // unsigned above/equal
+    else if (cc == "a" || cc == "nbe") code = 0x87;   // unsigned above
+    else if (cc == "be" || cc == "na") code = 0x86;   // unsigned below/equal
     else code = 0x85; // default ne
     code_.push_back(0x0F); code_.push_back(code);
     rel32Field(label, 0, true);
@@ -267,6 +271,10 @@ void X64::setcc(Reg reg, const std::string& cc) {
     else if (cc == "ge") code = 0x9D;
     else if (cc == "le") code = 0x9E;
     else if (cc == "g") code = 0x9F;
+    else if (cc == "b" || cc == "nae") code = 0x92;
+    else if (cc == "ae" || cc == "nb" || cc == "nc") code = 0x93;
+    else if (cc == "a" || cc == "nbe") code = 0x97;
+    else if (cc == "be" || cc == "na") code = 0x96;
     else code = 0x95;
     rex(false, false, false, high(reg));
     code_.push_back(0x0F); code_.push_back(code);

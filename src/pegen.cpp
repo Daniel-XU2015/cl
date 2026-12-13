@@ -555,7 +555,10 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     put32(out, sh + 12, rdataRVA);
     put32(out, sh + 16, rdataRaw);
     put32(out, sh + 20, headers + textRaw);
-    put32(out, sh + 36, 0x40000040); // INITIALIZED_DATA | READ
+    // INITIALIZED_DATA | READ | WRITE: mycl keeps mutable globals (e.g.
+    // `char buf[N]` used by placement new) in the same section as string
+    // literals, so the section must be writable.
+    put32(out, sh + 36, 0xC0000040);
 
     if (withReloc) {
         sh += kSectionHeaderSize;
@@ -890,107 +893,177 @@ void emitDllMainStub(X64& as) {
     as.ret();
 }
 
+// Rebuild argv from the raw Win32 command line. Design notes:
+//   * Heap buffers (not a large stack frame) avoid guard-page probing.
+//   * A hard cap on both the copied byte count and argc prevents overflow.
+//   * Double quotes group arguments containing spaces (standard CRT semantics).
+//     argv[0] keeps its quotes stripped, like the MSVC CRT does.
+//   * HeapAlloc failure exits cleanly instead of storing through NULL.
+// Register map: RBX=raw cmdline, R15=heap, R12=cmd buffer, R13=argv array,
+//   RSI=read cursor, RDI=write cursor, R9=argc, R10/R11=scratch.
 void emitStartupStub(X64& as) {
     as.mark("__mycl_start");
     as.push(Reg::RBP);
     as.movRR(Reg::RBP, Reg::RSP);
     as.subRI(Reg::RSP, 32);
 
+    const uint32_t kCmdCap = 0xFFF0;  // < 64 KiB command-line buffer
+    const uint32_t kArgvCap = 255;    // argv array holds up to 256 pointers
+
     as.subRI(Reg::RSP, 32);
     as.callIndirectRIP("__iat_GetCommandLineA");
     as.addRI(Reg::RSP, 32);
-    as.movRR(Reg::RBX, Reg::RAX); // raw command line
+    as.movRR(Reg::RBX, Reg::RAX);
 
     as.subRI(Reg::RSP, 32);
     as.callIndirectRIP("__iat_GetProcessHeap");
     as.addRI(Reg::RSP, 32);
-    as.movRR(Reg::R15, Reg::RAX); // process heap
+    as.movRR(Reg::R15, Reg::RAX);
 
+    // cmd buffer
     as.movRR(Reg::RCX, Reg::R15);
     as.xorRR(Reg::RDX, Reg::RDX);
     as.movEI(Reg::R8, 0x10000);
     as.subRI(Reg::RSP, 32);
     as.callIndirectRIP("__iat_HeapAlloc");
     as.addRI(Reg::RSP, 32);
-    as.movRR(Reg::R12, Reg::RAX); // command-line buffer
+    as.movRR(Reg::R12, Reg::RAX);
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("ne", ".Ls_heap1_ok");
+    as.movEI(Reg::ECX, 1);
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_ExitProcess");
+    as.mark(".Ls_heap1_ok");
 
+    // argv array
     as.movRR(Reg::RCX, Reg::R15);
     as.xorRR(Reg::RDX, Reg::RDX);
     as.movEI(Reg::R8, 0x10000);
     as.subRI(Reg::RSP, 32);
     as.callIndirectRIP("__iat_HeapAlloc");
     as.addRI(Reg::RSP, 32);
-    as.movRR(Reg::R13, Reg::RAX); // argv array
+    as.movRR(Reg::R13, Reg::RAX);
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("ne", ".Ls_heap2_ok");
+    as.movEI(Reg::ECX, 1);
+    as.subRI(Reg::RSP, 32);
+    as.callIndirectRIP("__iat_ExitProcess");
+    as.mark(".Ls_heap2_ok");
 
+    // ---- copy raw command line into R12, capped at kCmdCap bytes ----
     as.movRR(Reg::RSI, Reg::RBX);
     as.movRR(Reg::RDI, Reg::R12);
-    as.mark(".Lmycl_copy");
+    as.xorRR(Reg::R11, Reg::R11);          // copied byte count
+    as.mark(".Ls_copy");
     as.movByteRM(Reg::RAX, Reg::RSI, 0);
     as.movByteMR(Reg::RDI, 0, Reg::RAX);
-    as.testRR(Reg::RAX, Reg::RAX);
-    as.jcc("e", ".Lmycl_copy_done");
+    as.testRR(Reg::RAX, Reg::RAX);          // NUL?
+    as.jcc("e", ".Ls_copy_done");
+    as.movRI(Reg::RDX, kCmdCap);
+    as.cmpRR(Reg::R11, Reg::RDX);
+    as.jcc("ae", ".Ls_copy_done");          // count >= cap -> stop
     as.movRI(Reg::RDX, 1);
     as.addRR(Reg::RSI, Reg::RDX);
     as.addRR(Reg::RDI, Reg::RDX);
-    as.jmp(".Lmycl_copy");
-    as.mark(".Lmycl_copy_done");
+    as.addRI(Reg::R11, 1);
+    as.jmp(".Ls_copy");
+    as.mark(".Ls_copy_done");
+    as.xorRR(Reg::RAX, Reg::RAX);
+    as.movByteMR(Reg::RDI, 0, Reg::RAX);    // force-terminate buffer
 
+    // ---- split into argv; R10 = in-quotes flag ----
     as.movRR(Reg::RSI, Reg::R12);
-    as.movRR(Reg::R8, Reg::R13);
-    as.xorRR(Reg::R9, Reg::R9); // argc
+    as.movRR(Reg::R8, Reg::R13);            // argv base
+    as.xorRR(Reg::R9, Reg::R9);             // argc
 
-    as.mark(".Lmycl_parse_next");
+    as.mark(".Ls_next");
+    // skip whitespace
+    as.mark(".Ls_skip_ws");
     as.movByteRM(Reg::RAX, Reg::RSI, 0);
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("e", ".Ls_done");
     as.movEI(Reg::R10, ' ');
     as.cmpRR(Reg::RAX, Reg::R10);
-    as.jcc("e", ".Lmycl_skip_ws");
+    as.jcc("e", ".Ls_ws_inc");
     as.movEI(Reg::R10, '\t');
     as.cmpRR(Reg::RAX, Reg::R10);
-    as.jcc("e", ".Lmycl_skip_ws");
-    as.testRR(Reg::RAX, Reg::RAX);
-    as.jcc("e", ".Lmycl_parse_done");
+    as.jcc("e", ".Ls_ws_inc");
+    as.jmp(".Ls_token_start");
+    as.mark(".Ls_ws_inc");
+    as.movRI(Reg::RDX, 1);
+    as.addRR(Reg::RSI, Reg::RDX);
+    as.jmp(".Ls_skip_ws");
 
+    as.mark(".Ls_token_start");
+    // argc cap check
+    as.movEI(Reg::R10, kArgvCap);
+    as.cmpRR(Reg::R9, Reg::R10);
+    as.jcc("ae", ".Ls_done");
+    // argv[argc] = cursor (in-place NUL-terminated token)
     as.movRR(Reg::RDX, Reg::R9);
     as.shlRI(Reg::RDX, 3);
     as.addRR(Reg::RDX, Reg::R8);
     as.movMR(Reg::RDX, 0, Reg::RSI);
     as.addRI(Reg::R9, 1);
+    as.xorRR(Reg::R11, Reg::R11);           // in-quotes = false
 
-    as.mark(".Lmycl_scan");
+    as.mark(".Ls_scan");
     as.movByteRM(Reg::RAX, Reg::RSI, 0);
     as.testRR(Reg::RAX, Reg::RAX);
-    as.jcc("e", ".Lmycl_parse_done");
+    as.jcc("e", ".Ls_done");
+    // quote toggles
+    as.movEI(Reg::R10, '"');
+    as.cmpRR(Reg::RAX, Reg::R10);
+    as.jcc("e", ".Ls_quote");
+    // whitespace ends token only when outside quotes
+    as.testRR(Reg::R11, Reg::R11);
+    as.jcc("ne", ".Ls_scan_inc");
     as.movEI(Reg::R10, ' ');
     as.cmpRR(Reg::RAX, Reg::R10);
-    as.jcc("e", ".Lmycl_end_token");
+    as.jcc("e", ".Ls_end_token");
     as.movEI(Reg::R10, '\t');
     as.cmpRR(Reg::RAX, Reg::R10);
-    as.jcc("e", ".Lmycl_end_token");
+    as.jcc("e", ".Ls_end_token");
+    as.jmp(".Ls_scan_inc");
+
+    as.mark(".Ls_quote");
+    // remove the quote from the token by shifting the remainder left one byte
+    as.movRR(Reg::RCX, Reg::RSI);
+    as.mark(".Ls_shift");
+    as.movByteRM(Reg::RAX, Reg::RCX, 1);
+    as.movByteMR(Reg::RCX, 0, Reg::RAX);
+    as.testRR(Reg::RAX, Reg::RAX);
+    as.jcc("e", ".Ls_shift_done");
+    as.movRI(Reg::RDX, 1);
+    as.addRR(Reg::RCX, Reg::RDX);
+    as.jmp(".Ls_shift");
+    as.mark(".Ls_shift_done");
+    // toggle in-quotes
+    as.movEI(Reg::R10, 1);
+    as.xorRR(Reg::R11, Reg::R10);
+    as.jmp(".Ls_scan");                     // re-examine the shifted-in byte
+
+    as.mark(".Ls_scan_inc");
     as.movRI(Reg::RDX, 1);
     as.addRR(Reg::RSI, Reg::RDX);
-    as.jmp(".Lmycl_scan");
+    as.jmp(".Ls_scan");
 
-    as.mark(".Lmycl_end_token");
+    as.mark(".Ls_end_token");
     as.xorRR(Reg::RAX, Reg::RAX);
     as.movByteMR(Reg::RSI, 0, Reg::RAX);
     as.movRI(Reg::RDX, 1);
     as.addRR(Reg::RSI, Reg::RDX);
-    as.jmp(".Lmycl_parse_next");
+    as.jmp(".Ls_next");
 
-    as.mark(".Lmycl_skip_ws");
-    as.movRI(Reg::RDX, 1);
-    as.addRR(Reg::RSI, Reg::RDX);
-    as.jmp(".Lmycl_parse_next");
-
-    as.mark(".Lmycl_parse_done");
+    as.mark(".Ls_done");
     as.xorRR(Reg::RAX, Reg::RAX);
     as.movRR(Reg::RDX, Reg::R9);
     as.shlRI(Reg::RDX, 3);
     as.addRR(Reg::RDX, Reg::R8);
-    as.movMR(Reg::RDX, 0, Reg::RAX); // argv[argc] = NULL
+    as.movMR(Reg::RDX, 0, Reg::RAX);        // argv[argc] = NULL
 
-    as.movRR(Reg::RCX, Reg::R9); // argc
-    as.movRR(Reg::RDX, Reg::R8); // argv
+    as.movRR(Reg::RCX, Reg::R9);            // argc
+    as.movRR(Reg::RDX, Reg::R8);            // argv
     as.subRI(Reg::RSP, 32);
     as.callLabel("main");
     as.addRI(Reg::RSP, 32);

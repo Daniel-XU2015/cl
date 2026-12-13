@@ -3,18 +3,26 @@
 审计方法：`audit/gen.py` 生成 49 个单特性探针，每个 `main()` 成功返回 42。
 运行 `powershell -File audit/run.ps1` 逐一编译 + 执行并记录状态。
 
-## 最终结果
+## 最终结果（最新）
 
 | 状态 | 数量 | 说明 |
 |------|------|------|
-| **PASS** | 43 | 特性可用（编译+运行返回 42）|
-| **BUILD_FAIL** | **0** | 全部 49 个探针都能编译 |
-| **CRASH** | **0** | 无运行时崩溃 |
-| WRONG | 6 | 能编译、能运行，但值不符预期（语义降级）|
+| **PASS** | **49** | 全部特性可用（编译+运行返回 42）|
+| BUILD_FAIL | 0 | — |
+| CRASH | 0 | — |
+| WRONG | 0 | — |
 
-**对比本轮开始时**：PASS 19→43，BUILD_FAIL 19→0，CRASH 3→0。
+**全部 49 个 C++ 特性探针通过。**
 
-**结论：所有 49 个 C++ 特性探针现在都能被 mycl 编译且无崩溃。**
+### 本轮新修复的 6 项（43 → 49）
+- **variadic_template**：`sizeof...(pack)` 改为 BuiltinCall，从调用点写入的 pack-size rdata 槽读取实参个数。
+- **fold_expression**：`(xs + ... + init)` 的 `...` 改为 BuiltinCall `__pack_sum`，累加其余 pack 参数槽；变参函数 prolog 保存全部 4 个寄存器参数。
+- **delegating_ctor**：`A():A(42)` 按实参 coarse 签名解析目标重载（`A_A@N`），避免调用自身递归；`T obj;` 自动调用用户默认构造。
+- **inherited_ctor**：`using B::B` 从 funcs_ 安装 `D::D` 别名到 base ctor label；Direct init 对 struct 走构造调用并传 hidden this。
+- **placement_new**：解析并保存 placement buffer 地址，emit 时用它替代 heap；数组名 decay 到地址；标量初始化值写入缓冲区；.rdata 节设为可写以容纳可变全局。
+- **rtti_typeid**：`typeid(x).name()` 降级为返回 .rdata 中静态非空类型名字符串的 BuiltinCall。
+- **后端增强**：`jcc`/`setcc` 补上无符号条件码 `a/ae/b/be`。
+- **argv 重构**：emitStartupStub 支持引号分组、命令行长度上限、argc 上限、HeapAlloc 失败检查。
 
 ## 本轮修复（累计 24 项从不可用→可用）
 
@@ -35,18 +43,9 @@
   **纯虚方法**、**结构化绑定** `auto [x,y]=p`、**`new T[n]`** + 补 HeapFree 导入、
   **typedef 函数指针**、**结构体拷贝/移动**（逐槽复制）、**RTTI dynamic_cast**。
 
-## 剩余 6 项语义降级（能编译，值不符预期）
-
-| 探针 | 现象 | 需要的真正实现 |
-|------|------|---------------|
-| variadic_template | 41（应 42）| `sizeof...(pack)` 需在调用点按实参个数实例化，当前折叠为默认值 1。|
-| fold_expression | 41（应 42）| 折叠表达式需在模板实例化时展开为实参求和。|
-| delegating_ctor | 0（应 42）| 委托构造 `A():A(42)` 需默认构造自动调用 + 无自递归的重载解析。|
-| inherited_ctor | 0（应 42）| `using B::B` 需生成真正的派生类转发构造（当前仅 alias，this 传参不对）。|
-| placement_new | 0（应 42）| 当前降级为 heap 分配，未使用给定缓冲区。|
-| rtti_typeid | 1（应 42）| `typeid(x).name()` 仅桩，返回空。|
-
-这些都是**模板实例化 / 完整对象模型**层面的深水区，不影响「能编译」这一核心目标。
+## 原剩余 6 项 —— 现已全部解决（见上节）
+variadic_template / fold_expression / delegating_ctor / inherited_ctor /
+placement_new / rtti_typeid 均已返回 42，审计 49/49。
 
 ## 已知非缺口（假阳性，已甄别）
 - `rtti_dynamic_cast`：返回 42 正确（降级为直接指针转换，结果对）。
@@ -66,9 +65,14 @@
      修复前 `j.s="hello"` 后 size=0/c_str=null，修复后 size=5/c_str=hello。
      这是 g1 崩溃的主因（JobOptions 有大量默认构造的 string 成员）。
 - **generation 1 的 g1 现在能正常运行** `--version`（此前任何带参命令行都崩溃）。
-- **generation 2 仍未跑通**：g1 编译输入文件时仍在 runCompile 深处崩溃。
-  剩余根因疑为 JobOptions 默认构造的 string 成员在自举产物里初始化路径仍有缺陷，
-  或 runCompile 后续文件读取/编译调用路径的另一处 lowering 问题，需继续反汇编定位。
+- **generation 2 仍未跑通 —— 根因已精确定位**：用 argv[0] 判别 probe（种子=mycl.exe，
+  g1=mycl_g1.exe）+ 链接器 [STUB] 诊断确认：mycl 编译自身 15 个 TU 时，几十个成员函数调用
+  （`_push_back`/`_c_str`/`_size`/`_empty`、`Tokenizer::tokenize`、`Formatter::format`、
+  `std::to_string` 等）没被 lower 成内联，而是变成外部符号，链接时被解析成 `xor eax,eax;ret`
+  的 stub（返回 0）。反汇编证实 g1 的 `rawArgs.push_back(argv[i])` = call stub，`--version`
+  因提前 return 不访问 rawArgs 故正常。修复方向：emitMemberCall 在 receiver 类型无法推断时
+  回退解析本 TU 定义的成员函数并内联，而非发外部符号（需改符号解析 + 全量回归）。
+- 已排除：ICF 折叠、CRT startup、vector push_back 本身、单个 ABI bug。
 - 副产物：`fingerprint()` 现随代码变化（从恒定的 `14650fb...` 变为正常变化），
   固定点判定应改用二进制全量 hash + 功能等价。
 

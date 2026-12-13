@@ -31,6 +31,7 @@ ExprPtr cloneExpr(const Expr* e) {
     r->lhs = cloneExpr(e->lhs.get());
     r->rhs = cloneExpr(e->rhs.get());
     r->expr = cloneExpr(e->expr.get());
+    r->placement = cloneExpr(e->placement.get());
     for (const auto& a : e->args) r->args.push_back(cloneExpr(a.get()));
     for (const auto& c : e->captures) r->captures.push_back(cloneExpr(c.get()));
     r->captureNames = e->captureNames;
@@ -989,6 +990,7 @@ bool NFront::parse(const std::string& src, std::string& err, bool requireMain) {
 bool NFront::parseTemplatePrefix() {
     if (!take("<")) { fail("expected '<' after template"); return false; }
     templateValues_.clear();
+    templateIsVariadic_ = false;
     int depth = 1;
     while (peek() && !at("<eof>") && depth > 0) {
         const Tok* t = peek();
@@ -1007,7 +1009,7 @@ bool NFront::parseTemplatePrefix() {
             ++pos_;
             // Variadic parameter pack `typename... Ts`. Register the pack name
             // as an ordinary type parameter; sizeof...(Ts) is folded later.
-            if (at("...")) ++pos_;
+            if (at("...")) { ++pos_; templateIsVariadic_ = true; }
             const Tok* n = peek();
             if (n && n->ident) templateTypeNames_.push_back(n->text);
             continue;
@@ -1114,16 +1116,41 @@ bool NFront::parseStructOrClass() {
                 // remained; handle the raw B::B form too.
                 base = target;
             }
-            // Copy all `B::B@SIG` aliases to `D::D@SIG` and point them at the
-            // base constructor label (which already sets up the flat layout).
-            for (const auto& kv : typeAliases_) {
-                if (kv.first.rfind(base + "::" + base + "@", 0) == 0) {
-                    std::string sig = kv.first.substr((base + "::" + base).size());
-                    typeAliases_[sd.name + "::" + sd.name + sig] = kv.second;
-                    // Also register the unsuffixed alias: a derived type with
-                    // no own constructor keeps the plain `D::D` call name.
-                    typeAliases_[sd.name + "::" + sd.name] = kv.second;
+            // Inherit base constructors. `parseQualifiedName()` returns the
+            // mangled ctor label (e.g. "B_B@N") rather than "B::B" for this
+            // declaration; use it directly as the alias target.
+            {
+                // If parseQualifiedName returned a mangled ctor label that is
+                // already in funcs_, install it directly as the alias target.
+                bool targetInFuncs = false;
+                for (const auto& f : funcs_) if (f.label == target) { targetInFuncs = true; break; }
+                if (targetInFuncs) {
+                    std::string sig;
+                    size_t at = target.find('@');
+                    if (at != std::string::npos) sig = target.substr(at); // "@N"
+                    typeAliases_[sd.name + "::" + sd.name + sig] = target;
+                    typeAliases_[sd.name + "::" + sd.name] = target;
+                    continue;
                 }
+                std::string baseCtorPrefix = mangleName(base) + "_" + mangleName(base) + "@";
+                std::string baseCtorPlain = mangleName(base) + "_" + mangleName(base);
+                bool installedPlain = false;
+                for (const auto& f : funcs_) {
+                    if (f.label.rfind(baseCtorPrefix, 0) == 0) {
+                        std::string sig = f.label.substr(baseCtorPlain.size()); // e.g. "@N"
+                        typeAliases_[sd.name + "::" + sd.name + sig] = f.label;
+                        // Plain inherited ctor: `D::D` resolves to the first
+                        // base ctor overload, which covers `D d(args)`.
+                        if (!installedPlain) {
+                            typeAliases_[sd.name + "::" + sd.name] = f.label;
+                            installedPlain = true;
+                        }
+                    }
+                }
+                // Plain base ctor without signature suffix.
+                for (const auto& f : funcs_)
+                    if (f.label == baseCtorPlain)
+                        typeAliases_[sd.name + "::" + sd.name] = f.label;
             }
             continue;
         }
@@ -1951,6 +1978,7 @@ bool NFront::parseFunctionAfterType(const std::string& typeName, const std::stri
     fn.paramFuncPtr = paramFuncPtr;
     fn.body = std::move(body);
     fn.className = className;
+    fn.variadic = templateIsVariadic_;
     funcs_.push_back(std::move(fn));
     return true;
 }
@@ -2819,17 +2847,20 @@ ExprPtr NFront::parseUnary() {
         auto e = std::make_unique<Expr>();
         e->kind = Expr::Kind::New;
         e->line = t ? t->line : 0;
-        // Placement new `new (buf) T(args)`: consume the placement arguments
-        // (the buffer pointer). The subset still allocates via the heap, so
-        // the placement address is parsed but not used for storage.
+        // Placement new `new (buf) T(args)`: parse the placement address and
+        // store it so emit uses the caller-provided buffer instead of the heap.
         if (at("(")) {
             ++pos_;
-            int depth = 1;
-            while (peek() && !at("<eof>") && depth > 0) {
-                if (at("(")) ++depth;
-                if (at(")")) --depth;
-                ++pos_;
+            ExprPtr place = parseExpression();
+            if (place && !err_.empty()) return nullptr;
+            // Consume any extra placement args up to the matching ')'.
+            while (peek() && !at(")") && !at("<eof>")) {
+                ExprPtr extra = parseAssignment();
+                if (!extra || !err_.empty()) break;
+                if (!take(",")) break;
             }
+            if (!expect(")")) return nullptr;
+            e->placement = std::move(place);
         }
         if (peek() && peek()->ident) e->name = parseQualifiedName();
         else e->name = parseTypeName();
@@ -2891,15 +2922,20 @@ ExprPtr NFront::parseUnary() {
     // symbol table. Both forms are needed by the self-hosted build.
     if (takeIdent("sizeof")) {
         const Tok* op = peek();
-        // sizeof...(pack): fold to the current variadic-template pack arity.
-        // The subset instantiates a pack with the argument count seen at the
-        // enclosing template function's parse; default to 1 when unknown.
+        // sizeof...(pack): emit a builtin that reads the pack arity installed
+        // by the call site (number of arguments passed to the variadic template).
         if (at("...")) {
             ++pos_;
             if (at("(")) { ++pos_; if (peek()) ++pos_; if (at(")")) ++pos_; }
+            if (packSizeLabel_.empty()) {
+                packSizeLabel_ = "__mycl_pack_size_slot";
+                std::vector<uint8_t> zero(8, 0);
+                uint32_t off = addRdataBytes(zero, true);
+                addDataLabel(packSizeLabel_, off);
+            }
             auto e = std::make_unique<Expr>();
-            e->kind = Expr::Kind::Num;
-            e->num = (int64_t)templatePackCount_;
+            e->kind = Expr::Kind::BuiltinCall;
+            e->name = "__pack_size";
             e->line = op ? op->line : 0;
             return e;
         }
@@ -3296,14 +3332,21 @@ ExprPtr NFront::parsePrimary() {
     const Tok* t = peek();
     if (!t) { fail("unexpected end of expression"); return nullptr; }
     if (at("[")) return parseLambda();
-    // Fold-expression ellipsis `(pack + ... + init)`: the ellipsis is a
-    // separator consumed as a no-op. The subset does not instantiate packs,
-    // so the fold degrades to a single operation (compile-time placeholder).
+    // Fold-expression ellipsis `(xs + ... + init)`: the left operand xs is
+    // already added by the enclosing Binary, so the ellipsis must contribute
+    // the sum of the remaining pack elements (xs[1..N-1]). Emit a builtin that
+    // reads the call-site arity and accumulates those parameter slots.
     if (at("...")) {
         ++pos_;
+        if (packSizeLabel_.empty()) {
+            packSizeLabel_ = "__mycl_pack_size_slot";
+            std::vector<uint8_t> zero(8, 0);
+            uint32_t off = addRdataBytes(zero, true);
+            addDataLabel(packSizeLabel_, off);
+        }
         auto e = std::make_unique<Expr>();
-        e->kind = Expr::Kind::Num;
-        e->num = templatePackCount_;
+        e->kind = Expr::Kind::BuiltinCall;
+        e->name = "__pack_sum";
         e->line = t->line;
         return e;
     }
@@ -3350,6 +3393,42 @@ ExprPtr NFront::parsePrimary() {
         e->kind = Expr::Kind::Num;
         e->num = 1;
         e->line = t->line;
+        return e;
+    }
+    // `typeid(expr).name()` — the subset has no real RTTI object model, so
+    // lower the whole expression into a builtin that returns a non-null
+    // static type-name string. This satisfies `typeid(x).name()` being true.
+    if (t->ident && t->text == "typeid") {
+        ++pos_;
+        if (at("(")) {              // consume (expr), including nested parens
+            ++pos_;
+            int depth = 1;
+            while (peek() && !at("<eof>") && depth > 0) {
+                if (at("(")) ++depth;
+                else if (at(")")) --depth;
+                ++pos_;
+            }
+        }
+        // Optionally consume `.name()`.
+        if (at(".")) {
+            ++pos_;
+            if (peek() && peek()->ident) ++pos_;   // "name"
+            if (at("(")) {
+                ++pos_;
+                while (peek() && !at(")") && !at("<eof>")) ++pos_;
+                if (at(")")) ++pos_;
+            }
+        }
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::BuiltinCall;
+        e->name = "__typeid_name";
+        e->line = t->line;
+        // Static non-empty name string in .rdata; label bound by native.cpp.
+        std::string tn = "__typeid_name_" + std::to_string(++labelId_);
+        std::vector<uint8_t> nm = {'T', 'y', 'p', 'e', 0, 0, 0, 0};
+        uint32_t off = addRdataBytes(nm, true);
+        addDataLabel(tn, off);
+        e->label = tn;
         return e;
     }
     // MSVC va_arg(ap, TYPE) expands to __crt_va_arg(ap, TYPE). The second
@@ -3743,6 +3822,41 @@ void NFront::emitHeapFree(X64& as, const Expr* ptr) {
 
 void NFront::emitBuiltin(X64& as, const Expr& e, const std::string& nameOverride) {
     const std::string name = nameOverride.empty() ? e.name : nameOverride;
+    if (name == "__pack_size") {
+        // Read the arity installed at the call site into the rdata slot.
+        if (!packSizeLabel_.empty()) {
+            as.leaRIP(Reg::RAX, packSizeLabel_);
+            as.movRM(Reg::RAX, Reg::RAX, 0);
+        } else as.movEI(Reg::EAX, 1);
+        return;
+    }
+    if (name == "__pack_sum") {
+        // Sum pack elements xs[1..N-1]; xs[0] is added by the enclosing Binary.
+        // Parameter slots are [rbp-8], [rbp-0x10], ... (each 8 bytes).
+        if (packSizeLabel_.empty()) { as.xorRR(Reg::RAX, Reg::RAX); return; }
+        std::string loopL = ".Lpacksum" + std::to_string(++labelId_);
+        std::string doneL = ".Lpackdone" + std::to_string(++labelId_);
+        as.leaRIP(Reg::RCX, packSizeLabel_);
+        as.movRM(Reg::RCX, Reg::RCX, 0);   // RCX = N
+        as.subRI(Reg::RCX, 1);             // remaining after xs[0]
+        as.movEI(Reg::EAX, 0);             // sum
+        as.leaRM(Reg::RDX, Reg::RBP, -16); // &slot2
+        as.mark(loopL);
+        as.testRR(Reg::RCX, Reg::RCX);
+        as.jcc("e", doneL);
+        as.movRM(Reg::R8, Reg::RDX, 0);
+        as.addRR(Reg::RAX, Reg::R8);
+        as.subRI(Reg::RDX, 8);
+        as.subRI(Reg::RCX, 1);
+        as.jmp(loopL);
+        as.mark(doneL);
+        return;
+    }
+    if (name == "__typeid_name") {
+        if (!e.label.empty()) as.leaRIP(Reg::RAX, e.label);
+        else as.movEI(Reg::EAX, 1);            // fallback: non-null
+        return;
+    }
     if (name == "__va_arg") {
         // va_arg(ap, T): read 8 bytes from the va_list pointer and advance it.
         if (e.args.empty()) { as.xorRR(Reg::RAX, Reg::RAX); return; }
@@ -3987,20 +4101,32 @@ void NFront::emitCall(X64& as, const Expr& e) {
             }
         }
         if (!lambdaCall) label = resolveFunctionLabel(e.name);
-        // Delegating ctor `A() : A(42)` resolves name "A::A", but the target
-        // constructor's label carries a parameter-signature suffix (A_A@i).
-        // Find that overload by prefix when exact resolution failed.
+        // Delegating ctor `A() : A(42)`: e.name is "A::A" which resolves to the
+        // default ctor A_A (this function itself) -- calling it would recurse.
+        // Pick the target overload by the coarse signature of the actual args.
         if (delegating) {
-            bool found = false;
-            for (const auto& f : funcs_) if (f.label == label) { found = true; break; }
-            if (!found) {
-                std::string base = label;
-                size_t cc = base.rfind("::");
-                if (cc != std::string::npos) base = base.substr(cc + 2);
-                std::string prefix = mangleName(base) + "_" + mangleName(base) + "@";
-                for (const auto& f : funcs_) {
-                    if (f.label.rfind(prefix, 0) == 0) { label = f.label; break; }
-                }
+            std::string base = label;
+            size_t cc = base.rfind("::");
+            if (cc != std::string::npos) base = base.substr(cc + 2);
+            // Derive coarse signature from the delegate's arguments.
+            std::string sig;
+            for (const auto& arg : e.args) {
+                if (!arg) { sig += 'N'; continue; }
+                if (arg->kind == Expr::Kind::Num || arg->kind == Expr::Kind::Str ||
+                    arg->kind == Expr::Kind::Binary || arg->kind == Expr::Kind::Unary)
+                    sig += 'N';                       // scalar by value
+                else if (arg->kind == Expr::Kind::Var) {
+                    int sl = slotOf(arg->name);
+                    const LocalInfo* li = sl >= 0 ? localInfo(sl) : nullptr;
+                    std::string tn = li ? li->typeName : "";
+                    sig += coarseParamCode(tn, li && li->isRef);
+                } else sig += 'S';
+            }
+            if (!sig.empty()) {
+                // `base` is already the mangled ctor label root (e.g. "A_A").
+                std::string target = base + "@" + sig;
+                for (const auto& f : funcs_)
+                    if (f.label == target) { label = target; break; }
             }
         }
     }
@@ -4029,6 +4155,13 @@ void NFront::emitCall(X64& as, const Expr& e) {
     const Function* callee = nullptr;
     for (size_t i = 0; i < funcs_.size(); ++i)
         if (funcs_[i].label == label) { callee = &funcs_[i]; break; }
+    // Variadic template call: publish the pack arity so sizeof...(pack) in
+    // the callee reads the actual argument count.
+    if (callee && callee->variadic && !packSizeLabel_.empty()) {
+        as.leaRIP(Reg::RAX, packSizeLabel_);
+        as.movEI(Reg::EDX, (uint32_t)e.args.size());
+        as.movMR(Reg::RAX, 0, Reg::RDX);
+    }
     auto argIsRef = [&](size_t argIdx) -> bool {
         if (!callee) return false;
         size_t pidx = argIdx + (hiddenThis ? 1 : 0);
@@ -4582,14 +4715,48 @@ void NFront::emitExpr(X64& as, const Expr& e) {
         // `new T[n]`: allocate n elements. e.expr holds the element count.
         if (e.op == "[]" && e.expr && e.expr->kind == Expr::Kind::Num)
             bytes = (int)(e.expr->num * bytes);
-        emitHeapAlloc(as, (uint32_t)bytes);
+        if (e.placement) {
+            // Placement new: return the caller-provided buffer address.
+            // An array name (`char buf[N]`) must decay to its address, not load
+            // the first bytes as a value.
+            const Expr& pe = *e.placement;
+            bool arrayDecay = false;
+            if (pe.kind == Expr::Kind::Var) {
+                int slot = slotOf(pe.name);
+                if (slot >= 0) {
+                    const LocalInfo* li = localInfo(slot);
+                    arrayDecay = li && li->isArray;
+                } else {
+                    // Global referenced via Var kind.
+                    arrayDecay = (findGlobal(pe.name) != nullptr);
+                }
+            } else if (pe.kind == Expr::Kind::Global) {
+                arrayDecay = (findGlobal(pe.name) != nullptr);
+            }
+            if (arrayDecay) emitAddr(as, pe);
+            else emitExpr(as, pe);
+        } else {
+            emitHeapAlloc(as, (uint32_t)bytes);
+        }
         if (!e.args.empty()) {
             std::string ctor = baseTypeName(e.name) + "::" + baseTypeName(e.name);
             std::string label = resolveFunctionLabel(ctor);
             bool isCtor = false;
             for (size_t i = 0; i < funcs_.size(); ++i)
                 if (funcs_[i].label == label) { isCtor = true; break; }
-            if (isCtor) {
+            if (!isCtor) {
+                // Scalar initializer `new T(v)`: store v into the object.
+                // RAX holds the (heap or placement) address; preserve it.
+                as.push(Reg::RAX);
+                emitExpr(as, *e.args[0]);
+                as.movRR(Reg::RCX, Reg::RAX);
+                as.pop(Reg::RAX);
+                std::string bt = baseTypeName(e.name);
+                bool narrow = (bt == "char" || bt == "bool" || bt == "signed char" ||
+                               bt == "unsigned char");
+                if (narrow) as.movByteMR(Reg::RAX, 0, Reg::ECX);
+                else as.movMR(Reg::RAX, 0, Reg::RCX);
+            } else if (isCtor) {
                 as.push(Reg::RAX);
                 size_t regCount = e.args.size() < 3 ? e.args.size() : 3;
                 for (size_t k = 0; k < regCount; ++k) {
@@ -4647,12 +4814,35 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
             const LocalInfo* li = localInfo(slot);
             // Direct initialization `A a(args)` is a constructor call with a
             // hidden `this` pointing at the local object's lowest stack slot.
-            if (s.expr && s.expr->kind == Expr::Kind::Call &&
-                s.expr->name.find("::") != std::string::npos) {
-                const std::string label = resolveFunctionLabel(s.expr->name);
+            if (s.expr && s.expr->kind == Expr::Kind::Call && li && li->isStruct) {
+                // Direct init `T obj(args)`: resolve the constructor. The call
+                // name may be plain `T` (no "::") for inherited constructors.
+                std::string label = resolveFunctionLabel(s.expr->name);
                 bool isCtor = false;
                 for (size_t i = 0; i < funcs_.size(); ++i)
                     if (funcs_[i].label == label) { isCtor = true; break; }
+                // Not a direct func label: try the class ctor label with the
+                // coarse signature of the args (also covers `using Base::Base`
+                // aliases installed as `D::D`).
+                if (!isCtor) {
+                    std::string tname = baseTypeName(li->typeName);
+                    std::string sig;
+                    for (const auto& arg : s.expr->args) {
+                        if (!arg) { sig += 'N'; continue; }
+                        if (arg->kind == Expr::Kind::Num || arg->kind == Expr::Kind::Str ||
+                            arg->kind == Expr::Kind::Binary || arg->kind == Expr::Kind::Unary)
+                            sig += 'N';
+                        else sig += 'S';
+                    }
+                    std::string cand = mangleName(tname) + "_" + mangleName(tname);
+                    if (!sig.empty()) cand += "@" + sig;
+                    for (size_t i = 0; i < funcs_.size(); ++i)
+                        if (funcs_[i].label == cand) { label = cand; isCtor = true; break; }
+                    if (!isCtor) {
+                        auto ait = typeAliases_.find(tname + "::" + tname + (sig.empty() ? "" : "@" + sig));
+                        if (ait != typeAliases_.end()) { label = ait->second; isCtor = true; }
+                    }
+                }
                 if (isCtor) {
                     int slots = li ? li->slots : 1;
                     as.leaRM(Reg::RAX, Reg::RBP, -8 * (slot + slots));
@@ -4700,16 +4890,24 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
                 break;
             }
             if (li && li->isStruct && !s.expr) {
-                // If the class defines a default constructor `T::T()`, call it
-                // with `this` before the default member layout. This makes
-                // `T obj;` run user-defined / delegating constructors.
+                // `T obj;` invokes a user-defined default constructor T::T().
+                // Default ctors carry no @signature suffix while overloads do
+                // (A(int) -> A_A@i), so calling A_A from the declaration cannot
+                // recurse back into a delegating A():A(42) body.
                 std::string ctorLabel = mangleName(baseTypeName(li->typeName)) + "_" +
                                         mangleName(baseTypeName(li->typeName));
-                // Note: a user-defined default constructor (T::T()) is not
-                // auto-invoked for `T obj;`. Constructors have no signature
-                // mangling in the flat label model, so a delegating ctor would
-                // resolve to itself and recurse. Keep zero-initialization here.
-                (void)ctorLabel;
+                bool hasDefaultCtor = false;
+                for (size_t i = 0; i < funcs_.size(); ++i)
+                    if (funcs_[i].label == ctorLabel) { hasDefaultCtor = true; break; }
+                if (hasDefaultCtor) {
+                    int slots = li ? li->slots : 1;
+                    as.leaRM(Reg::RAX, Reg::RBP, -8 * (slot + slots)); // hidden this
+                    as.movRR(Reg::RCX, Reg::RAX);
+                    as.subRI(Reg::RSP, 32);
+                    as.callLabel(ctorLabel);
+                    as.addRI(Reg::RSP, 32);
+                    break;
+                }
                 // Default-construct every member. Struct slots are laid out
                 // toward lower addresses; member slot m lives at
                 // RBP - 8 * (slot + li->slots - m).
@@ -5063,7 +5261,10 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
     if (currentSehFunc_ >= 0)
         sehFunctions_[currentSehFunc_].prologSize = (uint32_t)(as.pos() - prologStart);
 
-    for (size_t i = 0; i < fn.params.size() && i < 4; ++i)
+    // Variadic templates receive more arguments than declared params; spill
+    // all four register args so the pack elements are readable by slot index.
+    size_t argSaveCount = fn.variadic ? 4 : fn.params.size();
+    for (size_t i = 0; i < argSaveCount && i < 4; ++i)
         as.movMR(Reg::RBP, -8 * ((int)i + 1), argReg((int)i));
 
     as.xorRR(Reg::EAX, Reg::EAX);

@@ -247,7 +247,9 @@ static std::string readFile(const std::string& path, bool& ok) {
     if (!f) return std::string();
     std::string data;
     char buf[65536]; size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) data.append(buf, n);
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) {
+        data.append(buf, n);
+    }
     std::fclose(f);
     ok = true;
     return data;
