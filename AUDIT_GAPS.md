@@ -91,6 +91,18 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
   `-dumpbin -all .sys`、以及 `ntoskrnl.exe!DbgPrint` 导入。
 - 修复 `-dumpbin` 被归一化误判为 `-D umpbin` 的问题。
 
+## IoCreateDevice BSOD 根因修复
+- WinDbg 栈定位到 `IoCreateDevice -> ObpCaptureObjectName -> memcpy`：设备名
+  `UNICODE_STRING` 的 `Buffer` 为空/`Length` 被污染。
+- 根因 1：WDK `typedef struct _UNICODE_STRING* PUNICODE_STRING` 未解析到结构，
+  `s->Field` 全部写偏移 0。
+- 根因 2：函数参数槽类型被硬编码为 `int`，成员查找拿不到结构类型。
+- 根因 3：结构体统一使用 8 字节 flat slot，导致 `UNICODE_STRING` 的
+  `{USHORT,USHORT,PVOID}` 被错误放到 `{0,8,16}`。
+- 修复：成员查找解析 typedef/指针链；函数参数保留声明类型；
+  `alignas(1)` 结构使用真实字节布局与窄写（`@0/@2/@8`）。
+- `regress_cl.ps1` 增加 typedef 结构指针 ABI 回归。
+
 ## 具体工程验收实例
 - `acceptance/msvc_full` 是仓库内真实验收工程：本地头文件、宏、`.exe`、
   `.dll`、`.sys`、`DbgPrint("Hello Ring 0")`。

@@ -321,3 +321,39 @@ void X64::movByteMR(Reg base, int32_t d, Reg src8) { // 88 /r
         disp32(d);
     }
 }
+void X64::movWordRM(Reg dst, Reg base, int32_t d) { // 0F B7 /r  movzx r32, word [base+disp]
+    code_.push_back(0x0F); code_.push_back(0xB7);
+    uint8_t rm = low(base);
+    bool sib = (rm == 4);
+    if (d == 0 && rm != 5) { modrm(0, low(dst), rm); if (sib) code_.push_back(0x24); }
+    else if (d >= -128 && d <= 127) { modrm(1, low(dst), rm); if (sib) code_.push_back(0x24); code_.push_back((uint8_t)(int8_t)d); }
+    else { modrm(2, low(dst), rm); if (sib) code_.push_back(0x24); disp32(d); }
+}
+void X64::movWordMR(Reg base, int32_t d, Reg src) { // 66 89 /r  mov word [base+disp], r16
+    code_.push_back(0x66);
+    rex(false, high(src), false, high(base));
+    code_.push_back(0x89);
+    uint8_t rm = low(base);
+    bool sib = (rm == 4);
+    if (d == 0 && rm != 5) { modrm(0, low(src), rm); if (sib) code_.push_back(0x24); }
+    else if (d >= -128 && d <= 127) { modrm(1, low(src), rm); if (sib) code_.push_back(0x24); code_.push_back((uint8_t)(int8_t)d); }
+    else { modrm(2, low(src), rm); if (sib) code_.push_back(0x24); disp32(d); }
+}
+void X64::movDwordRM(Reg dst, Reg base, int32_t d) { // 8B /r  mov r32, dword [base+disp]
+    rex(false, high(dst), false, high(base));
+    code_.push_back(0x8B);
+    uint8_t rm = low(base);
+    bool sib = (rm == 4);
+    if (d == 0 && rm != 5) { modrm(0, low(dst), rm); if (sib) code_.push_back(0x24); }
+    else if (d >= -128 && d <= 127) { modrm(1, low(dst), rm); if (sib) code_.push_back(0x24); code_.push_back((uint8_t)(int8_t)d); }
+    else { modrm(2, low(dst), rm); if (sib) code_.push_back(0x24); disp32(d); }
+}
+void X64::movDwordMR(Reg base, int32_t d, Reg src) { // 89 /r  mov dword [base+disp], r32
+    rex(false, high(src), false, high(base));
+    code_.push_back(0x89);
+    uint8_t rm = low(base);
+    bool sib = (rm == 4);
+    if (d == 0 && rm != 5) { modrm(0, low(src), rm); if (sib) code_.push_back(0x24); }
+    else if (d >= -128 && d <= 127) { modrm(1, low(src), rm); if (sib) code_.push_back(0x24); code_.push_back((uint8_t)(int8_t)d); }
+    else { modrm(2, low(src), rm); if (sib) code_.push_back(0x24); disp32(d); }
+}

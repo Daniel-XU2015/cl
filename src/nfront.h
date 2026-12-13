@@ -130,7 +130,9 @@ private:
     struct MemberDef {
         std::string name;
         std::string typeName;
-        int offset = 0;
+        int offset = 0;       // slot index (flat model) when owner is not abiPacked
+        int byteOffset = -1;  // real C ABI byte offset when owner is abiPacked
+        int byteSize = 8;     // real byte width of this member (for narrow stores)
         bool isArray = false;
         int arrayLen = 0;
         // Folded C++11 default member initializer. Plain values keep
@@ -144,6 +146,8 @@ private:
     struct StructDef {
         std::string name;
         std::vector<MemberDef> members;
+        bool abiPacked = false;      // struct alignas(1): use real C ABI byte layout
+        int totalBytes = 0;          // sizeof for abiPacked structs
     };
 
     enum class GlobalKind { Scalar, Array, Pointer };
@@ -252,6 +256,10 @@ private:
     const GlobalDef* findGlobal(const std::string& name) const;
     const StructDef* findStruct(const std::string& name) const;
     int memberOffset(const std::string& typeName, const std::string& member) const;
+    // Returns the member definition when it belongs to an abiPacked struct
+    // with a real byte offset; null otherwise (use the flat slot model).
+    const MemberDef* abiMember(const std::string& typeName, const std::string& member) const;
+    int abiMemberWidth(const Expr* e) const;  // 0 if not an abiPacked member, else byte width
     const MemberDef* findMember(const Expr* e) const;
     int memberCount(const std::string& typeName) const;
     int slotsForType(const std::string& typeName) const;
@@ -259,6 +267,8 @@ private:
     int elemScale(const Expr* e) const;
     int sizeOfType(const std::string& typeName) const;   // sizeof(T), in bytes
     int sizeOfExpr(const Expr* e) const;                 // sizeof(expr)
+    int abiByteSize(const std::string& typeName) const;  // real ABI byte width for packed structs
+    int abiAlignOf(const std::string& typeName) const;   // natural alignment (<= 8)
 
     // parser
     bool parseProgram();

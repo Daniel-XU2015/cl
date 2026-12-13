@@ -118,6 +118,12 @@ $o = Run @("/nologo", "/std:c++17", "-I", "samples/probe", "samples/probe/p_loca
 Ok "quoted local header compiles" ((Test-Path cl_localhdr.exe) -and $o -match "linked")
 if (Test-Path cl_localhdr.exe) { & .\cl_localhdr.exe; Ok "local header macro runtime" ($LASTEXITCODE -eq 42) }
 
+# --- WDK UNICODE_STRING real ABI: typedef'd pointer member offsets ---
+Remove-Item cl_abi.exe -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "samples/probe/p_typedef_struct_ptr.cpp", "/Fe:cl_abi.exe")
+Ok "typedef struct pointer ABI compiles" ((Test-Path cl_abi.exe) -and $o -match "linked")
+if (Test-Path cl_abi.exe) { & .\cl_abi.exe; Ok "typedef struct pointer member offsets" ($LASTEXITCODE -eq 0) }
+
 # --- full MSVC-style output matrix: exe / dll / sys + DbgPrint import ---
 Remove-Item cl_matrix.exe, cl_matrix.dll, cl_matrix.sys, cl_dbgprint.sys -ErrorAction SilentlyContinue
 $o = Run @("/nologo", "/std:c++17", "/EHsc", "/O2", "samples/native_return.c", "/link", "/subsystem:console", "/out:cl_matrix.exe")

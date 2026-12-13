@@ -78,6 +78,10 @@ public:
     void movzxRR(Reg dst, Reg src8);               // movzx r32, r/m8
     void movByteRM(Reg dst8, Reg base, int32_t disp); // movzx r32/r8, byte [base+disp]
     void movByteMR(Reg base, int32_t disp, Reg src8); // mov byte [base+disp], r8
+    void movWordRM(Reg dst, Reg base, int32_t disp);  // movzx r32, word [base+disp]
+    void movWordMR(Reg base, int32_t disp, Reg src);  // mov word [base+disp], r16
+    void movDwordRM(Reg dst, Reg base, int32_t disp); // mov r32, dword [base+disp]
+    void movDwordMR(Reg base, int32_t disp, Reg src); // mov dword [base+disp], r32
 
     // Out-of-line on purpose: mycl's frontend does not expand #include, so
     // inline bodies in headers never enter the obj symbol table during
