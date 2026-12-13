@@ -103,6 +103,26 @@ Ok "/Analyze mixed case" ($o -match "syntax OK")
 $o = Run @("-I", "samples", "-D", "TEST=1", "-U", "OLD", "/ZS", "samples/probe/p_constexpr.cpp")
 Ok "-I/-D/-U dash prefix" ($o -match "syntax OK")
 
+# --- real preprocessor semantics: /D, /U, #if/#ifdef/#undef, function macros ---
+Remove-Item cl_pp_default.exe, cl_pp_defined.exe -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "samples/probe/p_pp_cl.cpp", "/Fe:cl_pp_default.exe")
+Ok "/P-style default macros compile" ((Test-Path cl_pp_default.exe) -and $o -match "linked")
+if (Test-Path cl_pp_default.exe) { & .\cl_pp_default.exe; Ok "default macro runtime" ($LASTEXITCODE -eq 0) }
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "/DUSE_TEN", "/DNEGATIVE", "samples/probe/p_pp_cl.cpp", "/Fe:cl_pp_defined.exe")
+Ok "/D macros compile" ((Test-Path cl_pp_defined.exe) -and $o -match "linked")
+if (Test-Path cl_pp_defined.exe) { & .\cl_pp_defined.exe; Ok "/D macro runtime" ($LASTEXITCODE -eq 1) }
+
+# --- quoted local headers + header macros ---
+Remove-Item cl_localhdr.exe -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++17", "-I", "samples/probe", "samples/probe/p_local_include.cpp", "/Fe:cl_localhdr.exe")
+Ok "quoted local header compiles" ((Test-Path cl_localhdr.exe) -and $o -match "linked")
+if (Test-Path cl_localhdr.exe) { & .\cl_localhdr.exe; Ok "local header macro runtime" ($LASTEXITCODE -eq 42) }
+
+# --- /link output mapping for ordinary C/C++ images ---
+Remove-Item cl_linked.exe -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "samples/probe/p_constexpr.cpp", "/link", "/subsystem:console", "/entry:main", "/out:cl_linked.exe")
+Ok "/link /subsystem /entry /out" ((Test-Path cl_linked.exe) -and $o -match "linked")
+
 Write-Output ("===== RESULT pass=" + $script:pass + " fail=" + $script:fail + " =====")
 if ($script:fail -gt 0) { exit 1 }
 exit 0

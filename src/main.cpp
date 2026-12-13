@@ -40,7 +40,9 @@ static void usage() {
 "\n"
 "OPTIONS:\n"
 "  -c                     Compile only, do not link (cl /c)\n"
-"  -E                     Only run the preprocessor (cl /P)\n"
+"  -E                     Run the built-in preprocessor (cl /P); expands\n"
+"                         #define/#undef/#if/#ifdef/#else/#endif and macros\n"
+"                         supplied with -D, then writes the source text\n"
 "  -S                     Only compile to assembly (cl /FA)\n"
 "  -fsyntax-only          Check syntax only, no output (cl /Zs)\n"
 "  -check                 Static check: syntax + MSVC /analyze, no output\n"
@@ -352,9 +354,11 @@ static void normalizeClArgs(const std::vector<std::string>& in,
         // always emits the native DriverEntry image, so only /out carries a
         // value that must be preserved.
         if (ciStarts(a, "/out:")) { out.push_back("-o"); out.push_back(a.substr(5)); continue; }
-        if (ciEq(a, "/entry:driverentry") || ciStarts(a, "/machine:") ||
+        if (ciStarts(a, "/entry:") || ciEq(a, "/subsystem:console") ||
+            ciEq(a, "/subsystem:windows") || ciStarts(a, "/machine:") ||
             ciEq(a, "/incremental:no") || ciEq(a, "/fixed") ||
-            ciStarts(a, "/opt:")) continue;
+            ciStarts(a, "/opt:") || ciStarts(a, "/libpath:") ||
+            ciStarts(a, "/pdb:")) continue;
         if (ciEq(a, "/ld") || ciEq(a, "/ldd")) { out.push_back("-dll"); continue; }
         if (ciEq(a, "/md") || ciEq(a, "/mdd")) { out.push_back(ciEq(a, "/md") ? "-crt=dynamic" : "-crt=dynamic-debug"); continue; }
         if (ciEq(a, "/mt") || ciEq(a, "/mtd")) { out.push_back(ciEq(a, "/mt") ? "-crt=static" : "-crt=static-debug"); continue; }

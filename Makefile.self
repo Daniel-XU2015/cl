@@ -3,7 +3,7 @@
 #   mycl -make -f Makefile.self self
 CC = mycl.exe
 SRC = src/main.cpp src/tokenizer.cpp src/formatter.cpp src/driver.cpp src/make.cpp src/pe.cpp src/seh.cpp src/dbg.cpp src/fuzz.cpp src/x64.cpp src/pegen.cpp src/native.cpp src/nfront.cpp src/wdk.cpp src/robust.cpp
-CFLAGS = -O2 -std=c++17
+CFLAGS = -O2 -std=c++17 -DMYCL_SELF_HOST
 
 .PHONY: self clean template mini native wdkcheck wdm kmdf kmdf_mycl class
 

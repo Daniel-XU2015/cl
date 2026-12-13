@@ -23,7 +23,9 @@ executables/DLLs and kernel-mode `.sys` images.
   encoder, PE/COFF writer, linker, and a small CRT/Win32 import layer.
 - **`cl`-compatible driver.** Accepts both `/` and `-` option prefixes,
   case-insensitive option names, and maps classic MSVC flags
-  (`/c /Fe /Fo /Zs /std /EH /MD /MT /W /O /I /D ...`) to its own backend.
+  (`/c /Fe /Fo /Zs /std /EH /MD /MT /W /O /I /D /link /out ...`) to its own
+  backend. A built-in preprocessor handles `#define/#undef/#if/#ifdef/#else/
+  #endif`, object-like and function-like macros, and quoted local headers.
 - **Real C++ subset.** Pointers, arrays, structs/classes, references,
   templates, lambdas/closures, constructors and overloads, copy/move,
   `new`/`delete`, `enum class`, virtual dispatch, STL-like containers,
@@ -47,6 +49,10 @@ app.exe
 
 :: 3. MSVC-style flags work too
 mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
+
+:: 3b. cl-style command with macros, local headers and /link
+mycl.exe /nologo /std:c++17 /EHsc /DUSE_TEN -I samples\probe ^
+  samples\probe\p_pp_cl.cpp /link /subsystem:console /entry:main /out:pp.exe
 
 :: 4. Kernel-mode driver sample
 mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
@@ -167,6 +173,10 @@ app.exe
 
 :: 3. MSVC 风格参数同样可用
 mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
+
+:: 3b. cl 风格宏、本地头文件与 /link
+mycl.exe /nologo /std:c++17 /EHsc /DUSE_TEN -I samples\probe ^
+  samples\probe\p_pp_cl.cpp /link /subsystem:console /entry:main /out:pp.exe
 
 :: 4. 内核驱动样例
 mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys

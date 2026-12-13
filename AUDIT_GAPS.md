@@ -74,6 +74,16 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 新增 `samples/wdm_template.c` 和 `Makefile.self template` 目标。
 - 真实 WDK SDK 原始头文件与 KMDF class-extension 库仍不是全量替代范围。
 
+## C/C++ cl 兼容路径
+- `native.cpp` 内置预处理器：`#define/#undef/#if/#ifdef/#ifndef/#elif/#else/
+  #endif`、对象式/函数式宏、宏展开表达式求值；`-D/-U` 真正参与源码编译。
+- 引号本地头文件按源码目录和 `-I` 搜索并展开；自举构建通过
+  `-DMYCL_SELF_HOST` 保持原行为。
+- `cl` 风格 `/link /subsystem:console|windows|native /entry:... /out:...`
+  映射到 mycl 的链接输出，驱动默认产物改为 `.sys`。
+- `regress_cl.ps1` 新增宏运行时、本地头文件和 `/link` 输出映射检查。
+- 限制：仍是 C/C++ 子集前端，不等于完整 MSVC 标准库/预处理器/WDK 工具链。
+
 ## 复现
 ```powershell
 cd mycl
