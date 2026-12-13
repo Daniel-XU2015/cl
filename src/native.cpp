@@ -409,9 +409,9 @@ int runNativeBuild(const JobOptions& job) {
             std::fprintf(stderr, "mycl: link error: %s\n", err.c_str());
             return 2;
         }
-        std::string defaultExe = "a.exe";
+        std::string defaultExe = job.driverMode ? "a.sys" : "a.exe";
         if (job.inputs.size() == 1 && !isObjectInput(job.inputs[0]))
-            defaultExe = defaultOut(job.inputs[0], ".exe");
+            defaultExe = defaultOut(job.inputs[0], job.driverMode ? ".sys" : ".exe");
         std::string out = job.output.empty() ? defaultExe : job.output;
         if (!writeFileBytes(out, image, err)) {
             std::fprintf(stderr, "mycl: error: %s\n", err.c_str());

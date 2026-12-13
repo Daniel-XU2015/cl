@@ -65,6 +65,15 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
   （堆分配 + 逐字节拷贝），此前是数值加法 `addRR` 导致崩溃。
 - **窄存储**：`emitAssign` 按 elemScale 决定写入宽度，修复 `s[i]=ch` 写 8 字节
   覆盖相邻字符的问题（`elemScale(Index)` 对 string 元素返回 1）。
+## 驱动替代 cl 路径
+- `mycl_wdk_shim.h` 扩展为 WDM 常用类型/常量/API 子集：NTSTATUS、IRP_MJ_*、
+  FILE_DEVICE_*、METHOD_*、FILE_*、OBJECT_ATTRIBUTES、IO_STATUS_BLOCK、
+  DRIVER_OBJECT/DEVICE_OBJECT/IRP/IO_STACK_LOCATION，以及 Io/Zw/Rtl/Ex/Ke 常用导入。
+- `cl` 风格驱动命令行现可直接构建：
+  `mycl /nologo /kernel /W4 /WX /GS /EHa driver.c /link /subsystem:native /entry:DriverEntry /out:driver.sys`。
+- 新增 `samples/wdm_template.c` 和 `Makefile.self template` 目标。
+- 真实 WDK SDK 原始头文件与 KMDF class-extension 库仍不是全量替代范围。
+
 ## 复现
 ```powershell
 cd mycl

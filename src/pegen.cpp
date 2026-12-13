@@ -1117,9 +1117,12 @@ static bool knownExternal(const std::string& label,
     };
     static const char* ntoskrnl[] = {
         "ExAllocatePoolWithTag", "ExFreePoolWithTag", "DbgPrint",
-        "RtlInitUnicodeString", "IoCreateDevice", "IoDeleteDevice",
+        "RtlInitUnicodeString", "RtlCopyMemory", "RtlZeroMemory",
+        "IoCreateDevice", "IoDeleteDevice",
         "IoCreateSymbolicLink", "IoDeleteSymbolicLink",
-        "IoGetCurrentIrpStackLocation", "IofCompleteRequest", "ZwDeleteFile",
+        "IoGetCurrentIrpStackLocation", "IoCompleteRequest", "IofCompleteRequest",
+        "ZwDeleteFile", "ZwCreateFile", "ZwClose",
+        "ZwSetInformationFile", "ZwQueryInformationFile",
         "KeGetCurrentIrql", "ProbeForRead", "ProbeForWrite"
     };
     static const char* wdf[] = {

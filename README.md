@@ -51,10 +51,17 @@ mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
 :: 4. Kernel-mode driver sample
 mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
 mycl.exe -k wdm_minimal.sys        :: compliance check
+
+:: 5. Full cl-style driver command (shim WDK headers, no WDK install required)
+mycl.exe /nologo /kernel /W4 /WX /GS /EHa samples\wdm_template.c ^
+  /link /subsystem:native /entry:DriverEntry /out:wdm_template.sys
+mycl.exe -k wdm_template.sys
 ```
 
-Driver samples require Windows Kits 10 (WDK + SDK) to be installed, unless you
-supply the include paths explicitly with `-I`/`INCLUDE`.
+Driver source using `<ntddk.h>`, `<ntifs.h>` or `<wdm.h>` is compiled against
+mycl's built-in WDK shim; a full WDK/SDK install is not required for that path.
+Raw WDK SDK headers and KMDF class-extension libraries still require Windows
+Kits 10, supplied through `-I`/`INCLUDE`.
 
 ### Self-hosting
 
@@ -164,10 +171,16 @@ mycl.exe /O2 /std:c++17 samples\mini_demo.cpp /Fe:demo.exe
 :: 4. 内核驱动样例
 mycl.exe -sys -gs -seh -wdm samples\wdm_minimal.cpp -o wdm_minimal.sys
 mycl.exe -k wdm_minimal.sys        :: 合规检查
+
+:: 5. 完整 cl 风格驱动命令（使用内置 WDK shim，无需安装 WDK）
+mycl.exe /nologo /kernel /W4 /WX /GS /EHa samples\wdm_template.c ^
+  /link /subsystem:native /entry:DriverEntry /out:wdm_template.sys
+mycl.exe -k wdm_template.sys
 ```
 
-驱动样例需要本机安装 Windows Kits 10（WDK/SDK），除非通过 `-I`/`INCLUDE`
-显式提供头文件路径。
+包含 `<ntddk.h>`、`<ntifs.h>` 或 `<wdm.h>` 的驱动源码使用 mycl 内置 WDK shim，
+这条路径不需要安装完整 WDK。使用原始 WDK SDK 头文件或 KMDF class extension
+库时仍需要 Windows Kits 10，并通过 `-I`/`INCLUDE` 提供路径。
 
 ### 自举
 

@@ -337,6 +337,7 @@ static void normalizeClArgs(const std::vector<std::string>& in,
         if (a.empty() || (a[0] != '/' && a[0] != '-')) { out.push_back(a); continue; }
 
         if (ciEq(a, "/?") || ciEq(a, "/help")) { out.push_back("--help"); continue; }
+        if (ciEq(a, "/link")) { out.push_back("-link"); continue; }
         if (ciEq(a, "/nologo") || ciEq(a, "/c")) {
             if (ciEq(a, "/c")) out.push_back("-c");
             continue;
@@ -345,7 +346,15 @@ static void normalizeClArgs(const std::vector<std::string>& in,
         if (ciStarts(a, "/fa")) { out.push_back("-S"); continue; }
         if (ciEq(a, "/zs")) { out.push_back("-fsyntax-only"); continue; }
         if (ciEq(a, "/analyze") || ciStarts(a, "/analyze:")) { out.push_back("-check"); continue; }
-        if (ciEq(a, "/kernel") || ciEq(a, "/driver")) { out.push_back("-sys"); continue; }
+        if (ciEq(a, "/kernel") || ciEq(a, "/driver") ||
+            ciEq(a, "/subsystem:native")) { out.push_back("-sys"); continue; }
+        // Driver link options accepted by cl/WDK builds. mycl's PE writer
+        // always emits the native DriverEntry image, so only /out carries a
+        // value that must be preserved.
+        if (ciStarts(a, "/out:")) { out.push_back("-o"); out.push_back(a.substr(5)); continue; }
+        if (ciEq(a, "/entry:driverentry") || ciStarts(a, "/machine:") ||
+            ciEq(a, "/incremental:no") || ciEq(a, "/fixed") ||
+            ciStarts(a, "/opt:")) continue;
         if (ciEq(a, "/ld") || ciEq(a, "/ldd")) { out.push_back("-dll"); continue; }
         if (ciEq(a, "/md") || ciEq(a, "/mdd")) { out.push_back(ciEq(a, "/md") ? "-crt=dynamic" : "-crt=dynamic-debug"); continue; }
         if (ciEq(a, "/mt") || ciEq(a, "/mtd")) { out.push_back(ciEq(a, "/mt") ? "-crt=static" : "-crt=static-debug"); continue; }
@@ -459,6 +468,7 @@ static int runCompile(const std::vector<std::string>& rawArgs) {
         if (a == "-fsyntax-only") { job.syntaxOnly = true; continue; }
         if (a == "-check" || a == "--check") { job.checkOnly = true; continue; }
         if (a == "-windows" || a == "--windows" || a == "/windows") { job.guiSubsystem = true; continue; }
+        if (a == "-link") { continue; }
         if (a == "-sys" || a == "--sys" || a == "/sys") { job.driverMode = true; continue; }
         if (a == "-dll" || a == "--dll" || a == "/dll") {
             job.dllMode = true; job.shared = true; continue;
