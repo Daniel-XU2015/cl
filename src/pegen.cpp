@@ -285,12 +285,25 @@ bool buildPeImage(const std::vector<uint8_t>& code,
 
     uint32_t rdataRaw = alignUp((uint32_t)rd.size(), kFileAlign);
     if (rdataRaw == 0) rdataRaw = kFileAlign;
+
+    // Kernel drivers (subsystem 1) carry a .reloc section. The generated code
+    // is RIP-relative so no actual fixups are needed, but the loader expects
+    // the directory to exist for a relocatable image. Emit one empty block.
+    bool withReloc = (opt.subsystem == 1);
+    uint32_t relocRVA = alignUp(rdataRVA + rdataRaw, kSectionAlign);
+    // One BASE_RELOCATION_BLOCK header (PageRVA=0, Size=8), no type entries.
+    std::vector<uint8_t> relocBytes = withReloc
+        ? std::vector<uint8_t>{0, 0, 0, 0, 8, 0, 0, 0}
+        : std::vector<uint8_t>{};
+    uint32_t relocRaw = withReloc ? kFileAlign : 0;
+
     uint32_t imageSize =
-        alignUp(rdataRVA + alignUp((uint32_t)rd.size(), kFileAlign), kSectionAlign);
-    uint32_t headerEnd = kPeOffset + 4 + 20 + kOptSize + 2 * kSectionHeaderSize;
+        alignUp(relocRVA + (withReloc ? kSectionAlign : 0), kSectionAlign);
+    uint32_t numSections = withReloc ? 3 : 2;
+    uint32_t headerEnd = kPeOffset + 4 + 20 + kOptSize + numSections * kSectionHeaderSize;
     uint32_t headers = alignUp(headerEnd, kFileAlign);
 
-    size_t total = (size_t)headers + textRaw + rdataRaw;
+    size_t total = (size_t)headers + textRaw + rdataRaw + relocRaw;
     out.assign(total, 0);
 
     // ---- DOS header / PE signature ----
@@ -302,7 +315,7 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     // ---- COFF file header ----
     const size_t coff = kPeOffset + 4;
     put16(out, coff + 0, 0x8664); // IMAGE_FILE_MACHINE_AMD64
-    put16(out, coff + 2, 2);      // .text + .rdata
+    put16(out, coff + 2, (uint16_t)numSections); // .text + .rdata [+ .reloc]
     put32(out, coff + 4, 0);      // TimeDateStamp (deterministic)
     put32(out, coff + 8, 0);      // PointerToSymbolTable
     put32(out, coff + 12, 0);     // NumberOfSymbols
@@ -345,7 +358,8 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     put32(out, oh + 60, headers);
     put32(out, oh + 64, 0);  // CheckSum, patched below
     put16(out, oh + 68, opt.subsystem);
-    put16(out, oh + 70, 0x0100); // NX_COMPAT only; no dynamic base => no relocs needed
+    put16(out, oh + 70, (uint16_t)(0x0100 | (withReloc ? 0x0040 : 0)));
+    // 0x0100 NX_COMPAT; 0x0040 DYNAMIC_BASE for relocatable kernel drivers.
     put64(out, oh + 72, 0x100000); // SizeOfStackReserve
     put64(out, oh + 80, 0x1000);   // SizeOfStackCommit
     put64(out, oh + 88, 0x100000); // SizeOfHeapReserve
@@ -359,6 +373,10 @@ bool buildPeImage(const std::vector<uint8_t>& code,
         put32(out, dd + 1 * 8 + 4, rl.descSize);
         put32(out, dd + 12 * 8 + 0, rdataRVA + rl.iatBase);
         put32(out, dd + 12 * 8 + 4, (uint32_t)(rl.nameBase - rl.iatBase));
+    }
+    if (withReloc) {
+        put32(out, dd + 5 * 8 + 0, relocRVA);
+        put32(out, dd + 5 * 8 + 4, (uint32_t)relocBytes.size());
     }
     // With no imports both directories stay zero. An empty descriptor inside
     // .rdata is harmless; a zero-size IAT entry pointing at the end of the
@@ -383,9 +401,23 @@ bool buildPeImage(const std::vector<uint8_t>& code,
     put32(out, sh + 20, headers + textRaw);
     put32(out, sh + 36, 0x40000040); // INITIALIZED_DATA | READ
 
+    if (withReloc) {
+        sh += kSectionHeaderSize;
+        const char relocName[] = ".reloc";
+        std::memcpy(out.data() + sh, relocName, sizeof(relocName) - 1);
+        put32(out, sh + 8, (uint32_t)relocBytes.size());
+        put32(out, sh + 12, relocRVA);
+        put32(out, sh + 16, relocRaw);
+        put32(out, sh + 20, headers + textRaw + rdataRaw);
+        put32(out, sh + 36, 0x42000040); // INITIALIZED_DATA | READ | DISCARDABLE
+    }
+
     // ---- raw section data ----
     std::memcpy(out.data() + headers, code.data(), code.size());
     if (!rd.empty()) std::memcpy(out.data() + headers + textRaw, rd.data(), rd.size());
+    if (withReloc && !relocBytes.empty())
+        std::memcpy(out.data() + headers + textRaw + rdataRaw,
+                    relocBytes.data(), relocBytes.size());
 
     // ---- Windows loader checksum ----
     if (opt.computeChecksum) {
