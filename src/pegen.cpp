@@ -1,6 +1,7 @@
 // pegen.cpp - pure PE32+ image builder for mycl.
 // No linker, no assembler, no MSVC tools: this emits DOS/PE headers, section
 // tables, import directory/IAT and computes the Windows loader checksum.
+#include "pe.h"
 #include "pegen.h"
 #include "x64.h"
 
@@ -1277,6 +1278,19 @@ bool linkImages(const std::vector<ObjImage>& objs,
         }
     }
 
+    // HARD kernel safety gate: a .sys importing user-mode DLLs will crash on
+    // load. Reject before emitting any PE image.
+    if (kernelMode) {
+        for (const auto& im : imports) {
+            if (im.dll.empty()) continue;
+            if (!isKernelModeImportDll(im.dll)) {
+                err = "kernel image cannot import user-mode DLL '" + im.dll +
+                      "' (symbol '" + im.name + "')";
+                return false;
+            }
+        }
+    }
+
     // User-mode images get a generated CRT startup stub, so they always need
     // these kernel32 imports. Kernel images enter at DriverEntry instead and
     // must not import user-mode DLLs at all.
@@ -1338,6 +1352,11 @@ bool linkImages(const std::vector<ObjImage>& objs,
         const std::string& label = externals[i];
         std::string dll, name;
         if (knownExternal(label, dll, name)) {
+            if (kernelMode && !isKernelModeImportDll(dll)) {
+                err = "kernel image cannot import user-mode API '" + label +
+                      "' from '" + dll + "'";
+                return false;
+            }
             std::string slot;
             for (size_t k = 0; k < imports.size(); ++k) {
                 if (imports[k].dll == dll && imports[k].name == name) {

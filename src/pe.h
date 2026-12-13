@@ -2,6 +2,10 @@
 #pragma once
 #include <string>
 
+// Kernel images may only import kernel-mode modules. Used by both the linker
+// (before emitting a .sys) and the -k compliance checker (when reading a .sys).
+bool isKernelModeImportDll(const std::string& dll);
+
 struct PeOptions {
     bool kernelCheck = false;  // -k: kernel-mode PE compliance
     bool certificates = false; // -cer: show Authenticode certificate table

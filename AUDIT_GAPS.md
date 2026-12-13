@@ -103,6 +103,14 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
   `alignas(1)` 结构使用真实字节布局与窄写（`@0/@2/@8`）。
 - `regress_cl.ps1` 增加 typedef 结构指针 ABI 回归。
 
+## 驱动内核崩溃风险静态检查
+- 编译期：`driverMode` 下任何 `KERNEL32.dll` / `msvcrt.dll` 等用户态导入直接失败，
+  包括 `new/delete` 触发的 heap 导入和链接期 CRT 符号解析。
+- `-k` 合规：解析 PE import directory，新增硬检查
+  `kernel imports only from kernel modules`；用户态 DLL 导入使镜像 NON-COMPLIANT。
+- 新增负向样例 `samples/probe/p_bad_kernel_import.c` 与回归：
+  构建必须失败；被改写为 KERNEL32.dll 的驱动必须被 `-k` 拒绝。
+
 ## 具体工程验收实例
 - `acceptance/msvc_full` 是仓库内真实验收工程：本地头文件、宏、`.exe`、
   `.dll`、`.sys`、`DbgPrint("Hello Ring 0")`。

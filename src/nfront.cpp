@@ -760,7 +760,6 @@ const NFront::MemberDef* NFront::findMember(const Expr* e) const {
 }
 
 const NFront::MemberDef* NFront::abiMember(const std::string& typeName, const std::string& member) const {
-    fprintf(stderr, "[DBG] abiMember %s . %s\n", typeName.c_str(), member.c_str());
     // A WDK field is usually reached through a typedef'd pointer, e.g.
     // `PUNICODE_STRING s; s->Length`. Resolve the alias chain and strip the
     // pointer before looking up the abiPacked layout, otherwise every field
@@ -773,7 +772,6 @@ const NFront::MemberDef* NFront::abiMember(const std::string& typeName, const st
 }
 
 int NFront::abiMemberWidth(const Expr* e) const {
-    fprintf(stderr, "[DBG] abiMemberWidth kind=%d\n", e ? (int)e->kind : -1);
     if (!e) return 0;
     // Callers pass the whole assignment (`s->Length = x`); the width belongs
     // to its LHS member expression. Without this hop the store silently
@@ -912,7 +910,6 @@ int NFront::sizeOfType(const std::string& typeName) const {
 }
 
 int NFront::abiByteSize(const std::string& typeName) const {
-    fprintf(stderr, "[DBG] abiByteSize %s\n", typeName.c_str());
     // For an abiPacked struct, use its computed real sizeof; otherwise reuse
     // the existing sizeOfType mapping (which already handles base types,
     // typedef chains, pointers and array extents).
@@ -4117,7 +4114,6 @@ void NFront::emitBuiltin(X64& as, const Expr& e, const std::string& nameOverride
 }
 
 void NFront::emitAssign(X64& as, const Expr& e) {
-    fprintf(stderr, "[DBG] emitAssign op=%s lhsKind=%d\n", e.op.c_str(), e.lhs ? (int)e.lhs->kind : -1);
     if (!e.lhs || !e.expr) return;
     if (e.op == "=") {
         emitExpr(as, *e.expr);

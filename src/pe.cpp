@@ -112,6 +112,48 @@ size_t rvaToOffset(const PeInfo& p, uint32_t rva) {
     return 0;
 }
 
+static std::vector<std::string> peImportDlls(const Reader& r, const PeInfo& p) {
+    std::vector<std::string> out;
+    if (p.numDirs < 2) return out;
+    uint32_t tableRva = r.u32(p.dirOff + 8);
+    if (!tableRva) return out;
+    size_t off = rvaToOffset(p, tableRva);
+    if (!off) return out;
+    for (int guard = 0; guard < 256; ++guard) {
+        if (!r.ok(off, 20)) break;
+        uint32_t nameRva = r.u32(off + 12);
+        if (!nameRva) break;
+        size_t noff = rvaToOffset(p, nameRva);
+        std::string name;
+        if (noff) {
+            for (size_t k = 0; k < 256 && r.ok(noff + k, 1); ++k) {
+                unsigned char c = r.d[noff + k];
+                if (!c) break;
+                name.push_back((char)c);
+            }
+        }
+        if (!name.empty()) out.push_back(name);
+        off += 20;
+    }
+    return out;
+}
+
+static bool isKernelModeImportDllLocal(const std::string& dll) {
+    std::string d = dll;
+    for (size_t i = 0; i < d.size(); ++i)
+        if (d[i] >= 'A' && d[i] <= 'Z') d[i] = (char)(d[i] - 'A' + 'a');
+    static const char* allowed[] = {
+        "ntoskrnl.exe", "hal.dll", "wdf01000.sys", "wdfldr.sys",
+        "fltmgr.sys", "ndis.sys", "netio.sys"
+    };
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
+        if (d == allowed[i]) return true;
+    // WDF class extensions and other kernel components are .sys modules.
+    if (d.size() > 4 && d.compare(d.size() - 4, 4, ".sys") == 0) return true;
+    return false;
+}
+
+
 static int gPeCheckPass = 0;
 static int gPeCheckFail = 0;
 static void peCheck(bool cond, const char* what) {
@@ -219,6 +261,19 @@ bool showKernelCheck(const Reader& r, const PeInfo& p, const std::string& path) 
     }
     peCheck(!(p.characteristics & 0x2000), "not a DLL image (.sys must be a native image)");
     peCheck((p.characteristics & 0x0002) != 0, "image is executable");
+
+    // A kernel image importing KERNEL32/msvcrt/USER32 will fail to load or
+    // BugCheck as soon as the import is used. Treat it as a hard failure.
+    std::vector<std::string> dlls = peImportDlls(r, p);
+    bool kernelImportsOk = true;
+    for (size_t i = 0; i < dlls.size(); ++i) {
+        if (!isKernelModeImportDllLocal(dlls[i])) {
+            std::printf("  [INFO] unsafe kernel import: %s\n", dlls[i].c_str());
+            kernelImportsOk = false;
+        }
+    }
+    peCheck(kernelImportsOk, "kernel imports only from kernel modules");
+
     // Certificate table presence is informational, not required for loading
     bool signedImage = false;
     if (p.numDirs >= 5) {
@@ -312,6 +367,10 @@ void dumpUnwindInfo(const Reader& r, const PeInfo& p) {
 }
 
 } // namespace
+
+bool isKernelModeImportDll(const std::string& dll) {
+    return isKernelModeImportDllLocal(dll);
+}
 
 uint32_t peComputeChecksum(const std::string& file, std::string& err) {
     Reader r;

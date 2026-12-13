@@ -4,6 +4,7 @@
 #include "native.h"
 
 #include "nfront.h"
+#include "pe.h"
 #include "pegen.h"
 #include "x64.h"
 
@@ -613,6 +614,16 @@ bool compileToObject(const std::string& input, const JobOptions& job,
         obj.imports.push_back({ "KERNEL32.dll", "HeapAlloc", "__iat_HeapAlloc" });
         obj.imports.push_back({ "KERNEL32.dll", "HeapFree", "__iat_HeapFree" });
     }
+    if (job.driverMode) {
+        for (size_t i = 0; i < obj.imports.size(); ++i) {
+            if (!obj.imports[i].dll.empty() &&
+                !isKernelModeImportDll(obj.imports[i].dll)) {
+                err = "driver safety: user-mode import '" + obj.imports[i].name +
+                      "' from '" + obj.imports[i].dll + "' would crash the kernel";
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -768,6 +779,21 @@ int runNativeBuild(const JobOptions& job) {
                 if (!compileToObject(input, job, obj, err)) {
                     emitDiag(job, input, err, true);
                     return 2;
+                }
+            }
+            // A kernel image that imports user-mode DLLs will crash on load.
+            // Catch it before emitting the .sys so the build fails loudly.
+            if (job.driverMode) {
+                for (size_t k = 0; k < obj.imports.size(); ++k) {
+                    if (obj.imports[k].dll.empty()) continue;
+                    if (!isKernelModeImportDll(obj.imports[k].dll)) {
+                        std::fprintf(stderr,
+                                     "mycl: driver safety: '%s' imports user-mode DLL "
+                                     "'%s' (%s); this would crash the kernel\n",
+                                     input.c_str(), obj.imports[k].name.c_str(),
+                                     obj.imports[k].dll.c_str());
+                        return 2;
+                    }
                 }
             }
             objs.push_back(std::move(obj));

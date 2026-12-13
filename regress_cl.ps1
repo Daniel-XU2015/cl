@@ -9,7 +9,10 @@ function Ok($name, $cond) {
     else { $script:fail++; Write-Output ("[FAIL] " + $name) }
 }
 function Run([string[]]$argv) {
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     $out = & $cl @argv 2>&1 | Out-String
+    $ErrorActionPreference = $oldEap
     $script:lastExit = $LASTEXITCODE
     return $out
 }
@@ -140,6 +143,36 @@ if (Test-Path cl_dbgprint.sys) {
     Ok "-dumpbin -all .sys works" ($d -match "COMPLIANT" -and $d -match "UNSIGNED")
     $i = & python .\pe_inspect.py cl_dbgprint.sys 2>&1 | Out-String
     Ok "DbgPrint imported from ntoskrnl" (($i -match "ntoskrnl.exe") -and ($i -match "DbgPrint"))
+}
+
+# --- driver safety: reject kernel images that use user-mode imports ---
+Remove-Item cl_bad_kernel.sys, cl_bad_import.sys -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/sys", "/wdm", "samples/probe/p_bad_kernel_import.c", "/Fe:cl_bad_kernel.sys")
+$buildRc = $script:lastExit
+Ok "user-mode heap import rejected at build" (($buildRc -ne 0) -and ($o -match "driver safety") -and -not (Test-Path cl_bad_kernel.sys))
+
+# Patch a known-good driver's import DLL name to a user-mode DLL and verify -k.
+if (Test-Path cl_dbgprint.sys) {
+    $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path cl_dbgprint.sys))
+    $old = [System.Text.Encoding]::ASCII.GetBytes("ntoskrnl.exe")
+    $new = [System.Text.Encoding]::ASCII.GetBytes("KERNEL32.dll")
+    $patched = $false
+    for ($i = 0; $i -le $bytes.Length - $old.Length; $i++) {
+        $same = $true
+        for ($j = 0; $j -lt $old.Length; $j++) { if ($bytes[$i + $j] -ne $old[$j]) { $same = $false; break } }
+        if ($same) {
+            for ($j = 0; $j -lt $new.Length; $j++) { $bytes[$i + $j] = $new[$j] }
+            $patched = $true
+            break
+        }
+    }
+    if ($patched) {
+        [System.IO.File]::WriteAllBytes((Join-Path $PWD "cl_bad_import.sys"), $bytes)
+        $k = Run @("-k", "cl_bad_import.sys")
+        Ok "-k rejects user-mode DLL import" (($k -match "NON-COMPLIANT") -and ($k -match "unsafe kernel import"))
+    } else {
+        Ok "-k rejects user-mode DLL import" $false
+    }
 }
 
 # --- /link output mapping for ordinary C/C++ images ---
