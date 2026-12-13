@@ -84,6 +84,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - `regress_cl.ps1` 新增宏运行时、本地头文件和 `/link` 输出映射检查。
 - 限制：仍是 C/C++ 子集前端，不等于完整 MSVC 标准库/预处理器/WDK 工具链。
 
+## MSVC 格式输出矩阵
+- 新增 `samples/wdm_dbgbprint.c`：`DbgPrint("Hello Ring 0")` 内核日志驱动。
+- `Makefile.self all_outputs` 一条命令构建 MSVC 风格 `.exe` / `.dll` / `.sys`。
+- `regress_cl.ps1` 验证 `.exe` 构建并运行返回 42、`.dll` 构建、`.sys` COMPLIANT、
+  `-dumpbin -all .sys`、以及 `ntoskrnl.exe!DbgPrint` 导入。
+- 修复 `-dumpbin` 被归一化误判为 `-D umpbin` 的问题。
+
 ## 复现
 ```powershell
 cd mycl

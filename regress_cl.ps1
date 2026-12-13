@@ -118,6 +118,24 @@ $o = Run @("/nologo", "/std:c++17", "-I", "samples/probe", "samples/probe/p_loca
 Ok "quoted local header compiles" ((Test-Path cl_localhdr.exe) -and $o -match "linked")
 if (Test-Path cl_localhdr.exe) { & .\cl_localhdr.exe; Ok "local header macro runtime" ($LASTEXITCODE -eq 42) }
 
+# --- full MSVC-style output matrix: exe / dll / sys + DbgPrint import ---
+Remove-Item cl_matrix.exe, cl_matrix.dll, cl_matrix.sys, cl_dbgprint.sys -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "/O2", "samples/native_return.c", "/link", "/subsystem:console", "/out:cl_matrix.exe")
+Ok "MSVC-style .exe builds" ((Test-Path cl_matrix.exe) -and $o -match "linked")
+if (Test-Path cl_matrix.exe) { & .\cl_matrix.exe; Ok "MSVC-style .exe runs" ($LASTEXITCODE -eq 42) }
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "/LD", "samples/dll_demo.cpp", "/Fe:cl_matrix.dll")
+Ok "MSVC-style .dll builds" ((Test-Path cl_matrix.dll) -and $o -match "linked")
+$o = Run @("/nologo", "/kernel", "/W4", "/WX", "/GS", "/EHa", "samples/wdm_dbgbprint.c", "/link", "/subsystem:native", "/entry:DriverEntry", "/out:cl_dbgprint.sys")
+Ok "DbgPrint .sys builds" ((Test-Path cl_dbgprint.sys) -and $o -match "linked")
+if (Test-Path cl_dbgprint.sys) {
+    $k = Run @("-k", "cl_dbgprint.sys")
+    Ok "DbgPrint .sys COMPLIANT" ($k -match "COMPLIANT")
+    $d = Run @("-dumpbin", "-all", "cl_dbgprint.sys")
+    Ok "-dumpbin -all .sys works" ($d -match "COMPLIANT" -and $d -match "UNSIGNED")
+    $i = & python .\pe_inspect.py cl_dbgprint.sys 2>&1 | Out-String
+    Ok "DbgPrint imported from ntoskrnl" (($i -match "ntoskrnl.exe") -and ($i -match "DbgPrint"))
+}
+
 # --- /link output mapping for ordinary C/C++ images ---
 Remove-Item cl_linked.exe -ErrorAction SilentlyContinue
 $o = Run @("/nologo", "/std:c++17", "/EHsc", "samples/probe/p_constexpr.cpp", "/link", "/subsystem:console", "/entry:main", "/out:cl_linked.exe")

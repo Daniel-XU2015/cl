@@ -339,6 +339,12 @@ static void normalizeClArgs(const std::vector<std::string>& in,
         if (a.empty() || (a[0] != '/' && a[0] != '-')) { out.push_back(a); continue; }
 
         if (ciEq(a, "/?") || ciEq(a, "/help")) { out.push_back("--help"); continue; }
+        // Native inspection modes use the same '-' prefix as clang-style
+        // options. Preserve them before /D and other prefix rules can consume
+        // their letters (e.g. -dumpbin must not become -D umpbin).
+        if (ciEq(a, "/dumpbin") || ciEq(a, "/k") || ciEq(a, "/cer") ||
+            ciEq(a, "/all") || ciEq(a, "/unwind") || ciEq(a, "/fixchecksum") ||
+            ciEq(a, "/pdb") || ciEq(a, "/cv")) { out.push_back(a); continue; }
         if (ciEq(a, "/link")) { out.push_back("-link"); continue; }
         if (ciEq(a, "/nologo") || ciEq(a, "/c")) {
             if (ciEq(a, "/c")) out.push_back("-c");

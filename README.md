@@ -62,6 +62,14 @@ mycl.exe -k wdm_minimal.sys        :: compliance check
 mycl.exe /nologo /kernel /W4 /WX /GS /EHa samples\wdm_template.c ^
   /link /subsystem:native /entry:DriverEntry /out:wdm_template.sys
 mycl.exe -k wdm_template.sys
+
+:: 6. Kernel log test (DbgPrint("Hello Ring 0"))
+mycl.exe /nologo /kernel /W4 /WX /GS /EHa samples\wdm_dbgbprint.c ^
+  /link /subsystem:native /entry:DriverEntry /out:wdm_dbgbprint.sys
+mycl.exe -k wdm_dbgbprint.sys
+
+:: 7. One-command output matrix: .exe / .dll / .sys
+mycl.exe -make -f Makefile.self all_outputs
 ```
 
 Driver source using `<ntddk.h>`, `<ntifs.h>` or `<wdm.h>` is compiled against
@@ -186,6 +194,14 @@ mycl.exe -k wdm_minimal.sys        :: 合规检查
 mycl.exe /nologo /kernel /W4 /WX /GS /EHa samples\wdm_template.c ^
   /link /subsystem:native /entry:DriverEntry /out:wdm_template.sys
 mycl.exe -k wdm_template.sys
+
+:: 6. 内核日志测试（DbgPrint("Hello Ring 0")）
+mycl.exe /nologo /kernel /W4 /WX /GS /EHa samples\wdm_dbgbprint.c ^
+  /link /subsystem:native /entry:DriverEntry /out:wdm_dbgbprint.sys
+mycl.exe -k wdm_dbgbprint.sys
+
+:: 7. 一键构建三种产物：.exe / .dll / .sys
+mycl.exe -make -f Makefile.self all_outputs
 ```
 
 包含 `<ntddk.h>`、`<ntifs.h>` 或 `<wdm.h>` 的驱动源码使用 mycl 内置 WDK shim，

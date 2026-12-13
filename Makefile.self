@@ -5,7 +5,7 @@ CC = mycl.exe
 SRC = src/main.cpp src/tokenizer.cpp src/formatter.cpp src/driver.cpp src/make.cpp src/pe.cpp src/seh.cpp src/dbg.cpp src/fuzz.cpp src/x64.cpp src/pegen.cpp src/native.cpp src/nfront.cpp src/wdk.cpp src/robust.cpp
 CFLAGS = -O2 -std=c++17 -DMYCL_SELF_HOST
 
-.PHONY: self clean template mini native wdkcheck wdm kmdf kmdf_mycl class
+.PHONY: self clean template all_outputs mini native wdkcheck wdm kmdf kmdf_mycl class
 
 self: mycl_boot.exe
 
@@ -16,6 +16,13 @@ mycl_boot.exe: $(SRC)
 template:
 	$(CC) /nologo /kernel /W4 /WX /GS /EHa /DUNICODE samples/wdm_template.c /link /subsystem:native /entry:DriverEntry /out:wdm_template.sys
 	$(CC) -k wdm_template.sys
+
+# Full cl-style C/C++ output matrix: exe, dll, kernel driver.
+all_outputs:
+	$(CC) /nologo /std:c++17 /EHsc /O2 samples/native_return.c /link /subsystem:console /out:msvc_all.exe
+	$(CC) /nologo /std:c++17 /EHsc /LD samples/dll_demo.cpp /Fe:msvc_all.dll
+	$(CC) /nologo /kernel /W4 /WX /GS /EHa samples/wdm_dbgbprint.c /link /subsystem:native /entry:DriverEntry /out:msvc_all.sys
+	$(CC) -k msvc_all.sys
 
 # Pure mycl backend smoke test: no cl.exe / clang / gcc at runtime.
 native:
