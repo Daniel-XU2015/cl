@@ -4010,10 +4010,39 @@ void NFront::emitMemberCall(X64& as, const Expr& e) {
         // declared type, not the enclosing struct's type.
         const MemberDef* md = findMember(e.lhs.get());
         if (md) recvType = md->typeName;
+    } else if (e.lhs && e.lhs->kind == Expr::Kind::Index && e.lhs->lhs) {
+        // `v[i].c_str()` where v is vector<string>: the receiver's type is the
+        // element type of the indexed container, not the container itself.
+        Expr* base = e.lhs->lhs.get();
+        if (base->kind == Expr::Kind::Var) {
+            int slot = slotOf(base->name);
+
+            if (slot >= 0 && localInfo(slot)) {
+                const std::string& bt = localInfo(slot)->typeName;
+
+                std::string btBase = baseTypeName(bt);
+                if (btBase.rfind("vector", 0) == 0) {
+                    size_t lt = bt.find('<'), gt = bt.rfind('>');
+                    if (lt != std::string::npos && gt != std::string::npos && gt > lt)
+                        recvType = bt.substr(lt + 1, gt - lt - 1);
+                }
+            }
+        }
     }
     std::string ct = baseTypeName(recvType);
     bool isString = ct == "auto" || ct == "const auto" ||
                     ct.rfind("string", 0) == 0 || ct.rfind("basic_string", 0) == 0;
+    // A container element (`v[i].c_str()`, `v[i].size()`, ...) has no template
+    // argument in the flattened type name (stored as just "std::vector"), so
+    // type-based detection fails. These method names are string-specific;
+    // treat an Index receiver calling one of them as a string element.
+    if (!isString && e.lhs && e.lhs->kind == Expr::Kind::Index) {
+        const std::string& mn = e.name;
+        if (mn == "c_str" || mn == "data" || mn == "size" || mn == "length" ||
+            mn == "empty" || mn == "substr" || mn == "rfind" || mn == "find" ||
+            mn == "compare" || mn == "append" || mn == "push_back")
+            isString = true;
+    }
     bool isVector = ct.rfind("vector", 0) == 0;
     bool isUnique = ct.rfind("unique_ptr", 0) == 0;
     bool isMap = ct.rfind("unordered_map", 0) == 0;
@@ -4033,7 +4062,17 @@ void NFront::emitMemberCall(X64& as, const Expr& e) {
             return;
         }
         if (e.name == "c_str" || e.name == "data") {
-            if (e.lhs) emitExpr(as, *e.lhs);
+            if (e.lhs) {
+                // For a container element (`v[i].c_str()`), force an 8-byte
+                // pointer load: emitExpr(Index) may lower the element with a
+                // narrow scale and yield a garbage char*.
+                if (e.lhs->kind == Expr::Kind::Index) {
+                    emitAddr(as, *e.lhs);
+                    as.movRM(Reg::RAX, Reg::RAX, 0);
+                } else {
+                    emitExpr(as, *e.lhs);
+                }
+            }
             return;
         }
         if (e.name == "rfind" && e.args.size() >= 2 && e.args[0] &&
