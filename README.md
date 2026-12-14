@@ -33,6 +33,14 @@ executables/DLLs and kernel-mode `.sys` images.
 - **Tooling built in.** Multi-TU linking, `nmake`-style `-make`, PDB/CodeView
   debug info, `dumpbin`-like PE inspection (`-k` kernel compliance check),
   WDM/KMDF driver builds, SEH, a fuzzing mode, and a self-hosting loop.
+- **Real C ABI for plain structs.** Members, arrays, `sizeof`, brace/default
+  initialization and narrow loads/stores use byte offsets and real widths.
+  C++ classes with methods/inheritance keep mycl's compatibility object model.
+- **Kernel safety checks.** User-mode DLL/CRT imports are rejected at compile
+  and link time; `-k` also rejects user-mode imports in an existing `.sys`.
+- **MSVC/WDK tool-name compatibility surface.** `cl.exe`, `link.exe`,
+  `lib.exe`, `dumpbin.exe` and `editbin.exe` dispatch to mycl; the remaining
+  requested tools and PDB DLL names are explicit compatibility stubs.
 - **No bundled SDK/WDK headers.** Microsoft WDK and Windows SDK headers are not
   redistributed here. Install Windows Kits 10 (WDK + SDK) and let the driver
   auto-detect it, or provide include paths via `-I`/`INCLUDE`.
@@ -85,6 +93,60 @@ mycl's built-in WDK shim; a full WDK/SDK install is not required for that path.
 Raw WDK SDK headers and KMDF class-extension libraries still require Windows
 Kits 10, supplied through `-I`/`INCLUDE`.
 
+Plain C structs use real byte layout, so WDK structures such as
+`UNICODE_STRING` are laid out as `Length@0`, `MaximumLength@2`, `Buffer@8`
+with `sizeof == 16`. User-mode imports such as `KERNEL32.dll` or `msvcrt.dll`
+make a driver build fail with a `driver safety` diagnostic, and `-k` marks
+such an image `NON-COMPLIANT`.
+
+### MSVC/WDK toolchain aliases
+
+Build the compatibility tool directory (requires MSVC once to rebuild mycl):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_toolchain.ps1
+```
+
+The directory `toolchain\msvc-compat` contains the requested tool names:
+
+```text
+cl.exe link.exe lib.exe dumpbin.exe editbin.exe
+rc.exe mt.exe ml.exe ml64.exe midl.exe bscmake.exe
+c1.dll c1xx.dll c2.dll mspdb140.dll mspdbcore.dll mspdbcmf.dll
+```
+
+Use the implemented tools from that directory:
+
+```bat
+:: 1. Compile a kernel object with cl.exe
+toolchain\msvc-compat\cl.exe /nologo /kernel /c samples\wdm_dbgbprint.c /Fo:wdm.obj
+
+:: 2. Link it with link.exe
+toolchain\msvc-compat\link.exe /SUBSYSTEM:NATIVE /OUT:wdm.sys wdm.obj
+
+:: 3. Check the driver with dumpbin.exe
+toolchain\msvc-compat\dumpbin.exe -k wdm.sys
+
+:: 4. Build a static library and link it
+toolchain\msvc-compat\cl.exe /nologo /c util.c /Fo:util.obj
+toolchain\msvc-compat\lib.exe /OUT:util.lib util.obj
+toolchain\msvc-compat\link.exe /OUT:app.exe main.obj util.lib
+```
+
+`cl.exe` accepts the normal mycl/MSVC-style options. `link.exe` maps
+`/OUT:` and `/SUBSYSTEM:NATIVE`; other Microsoft linker-only options are
+accepted but ignored. `lib.exe` writes a mycl static archive that `link.exe`
+can expand. `dumpbin.exe` forwards to mycl's PE/COFF/PDB/CodeView inspection,
+and `editbin.exe` maps `/RELEASE` and `/CHECKSUM` to PE checksum update.
+
+`c1.dll`, `c1xx.dll`, `c2.dll`, `mspdb140.dll`, `mspdbcore.dll` and
+`mspdbcmf.dll` are mycl compatibility stubs exporting
+`mycl_tool_stub_name`/`mycl_tool_stub_version`; they are not Microsoft
+components. `rc.exe`, `mt.exe`, `ml.exe`, `ml64.exe`, `midl.exe` and
+`bscmake.exe` print an explicit unsupported diagnostic. This is a tool-name
+surface, not a reimplementation of the complete MSVC/WDK/KMDF toolchain or
+their proprietary headers.
+
 ### Self-hosting
 
 ```bat
@@ -99,10 +161,11 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 
 | Suite | Result |
 |-------|--------|
-| C++ feature audit (49 probes) | 43 pass, 0 build failures, 0 crashes |
+| C++ feature audit (49 probes) | 49 / 49 |
 | Functional regression | 28 / 28 |
-| `cl` alias regression | 52 / 52 |
-| Kernel driver compliance (`-k`) | 8 / 8 |
+| `cl` alias regression | 76 / 76 |
+| Concrete project acceptance | 7 / 7 |
+| Self-hosting | pass |
 
 Run them yourself:
 
@@ -138,6 +201,9 @@ See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
 | `samples/` | C/C++ samples, WDM/KMDF driver samples, example Makefile |
 | `regress_*.ps1` | Regression suites |
 | `Makefile.self`, `build.bat` | Host bootstrap and self-hosting build |
+| `tools/build_toolchain.ps1` | Build the MSVC/WDK compatibility tool directory |
+| `tools/toolchain_stub.cpp` | Source for mycl DLL compatibility stubs |
+| `toolchain/msvc-compat/` | Generated tool-name compatibility surface |
 | `AUDIT_GAPS.md` | Capability audit and known limitations |
 
 Microsoft SDK/WDK headers are not bundled; install Windows Kits 10 or provide
@@ -173,6 +239,12 @@ MIT — see [LICENSE](LICENSE).
 - **内置工具链**：多 TU 链接、`nmake` 风格 `-make`、PDB/CodeView 调试信息、
   类 `dumpbin` 的 PE 检查（`-k` 内核合规检查）、WDM/KMDF 驱动构建、SEH、
   模糊测试模式与自举循环。
+- **普通结构体使用真实 C ABI**：成员、数组、`sizeof`、初始化以及窄类型读写
+  都按真实字节偏移与宽度生成；带方法/继承的 C++ 类型保留 mycl 兼容对象模型。
+- **内核安全检查**：编译与链接阶段拒绝用户态 DLL/CRT 导入；`-k` 也会把包含
+  用户态导入的 `.sys` 标记为 `NON-COMPLIANT`。
+- **MSVC/WDK 工具名兼容层**：`cl.exe`、`link.exe`、`lib.exe`、`dumpbin.exe`
+  与 `editbin.exe` 会分发到 mycl；其余指定工具和 PDB DLL 名为明确的兼容桩。
 - **不附带 SDK/WDK 头文件**：本仓库不分发 Microsoft WDK/Windows SDK 头文件。
   构建驱动前请安装 Windows Kits 10（WDK/SDK），让工具链自动探测，或通过
   `-I`/`INCLUDE` 提供头文件路径。
@@ -224,6 +296,57 @@ mycl.exe -make -f Makefile.self accept
 这条路径不需要安装完整 WDK。使用原始 WDK SDK 头文件或 KMDF class extension
 库时仍需要 Windows Kits 10，并通过 `-I`/`INCLUDE` 提供路径。
 
+普通 C 结构体使用真实字节布局：`UNICODE_STRING` 的布局为
+`Length@0`、`MaximumLength@2`、`Buffer@8`，`sizeof == 16`。如果驱动导入
+`KERNEL32.dll` 或 `msvcrt.dll` 等用户态 DLL，构建会报 `driver safety` 错误，
+`-k` 会把该镜像标记为 `NON-COMPLIANT`。
+
+### MSVC/WDK 工具名兼容层
+
+生成工具目录（构建 mycl 时需要一次 MSVC）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_toolchain.ps1
+```
+
+生成的 `toolchain\msvc-compat` 目录包含指定工具名：
+
+```text
+cl.exe link.exe lib.exe dumpbin.exe editbin.exe
+rc.exe mt.exe ml.exe ml64.exe midl.exe bscmake.exe
+c1.dll c1xx.dll c2.dll mspdb140.dll mspdbcore.dll mspdbcmf.dll
+```
+
+已实现工具的使用方式：
+
+```bat
+:: 1. 用 cl.exe 编译内核对象
+toolchain\msvc-compat\cl.exe /nologo /kernel /c samples\wdm_dbgbprint.c /Fo:wdm.obj
+
+:: 2. 用 link.exe 链接
+toolchain\msvc-compat\link.exe /SUBSYSTEM:NATIVE /OUT:wdm.sys wdm.obj
+
+:: 3. 用 dumpbin.exe 检查驱动
+toolchain\msvc-compat\dumpbin.exe -k wdm.sys
+
+:: 4. 构建静态库并链接
+toolchain\msvc-compat\cl.exe /nologo /c util.c /Fo:util.obj
+toolchain\msvc-compat\lib.exe /OUT:util.lib util.obj
+toolchain\msvc-compat\link.exe /OUT:app.exe main.obj util.lib
+```
+
+`cl.exe` 接受常规 mycl/MSVC 风格参数。`link.exe` 映射 `/OUT:` 与
+`/SUBSYSTEM:NATIVE`；其它 Microsoft 专用链接参数会被接受但忽略。`lib.exe`
+生成 mycl 静态库，`link.exe` 可以展开并链接其中对象。`dumpbin.exe` 转发到
+mycl 的 PE/COFF/PDB/CodeView 检查；`editbin.exe` 把 `/RELEASE` 与
+`/CHECKSUM` 映射为 PE 校验和更新。
+
+`c1.dll`、`c1xx.dll`、`c2.dll`、`mspdb140.dll`、`mspdbcore.dll` 和
+`mspdbcmf.dll` 是 mycl 兼容桩，只导出 `mycl_tool_stub_name` 与
+`mycl_tool_stub_version`，不是 Microsoft 组件。`rc.exe`、`mt.exe`、
+`ml.exe`、`ml64.exe`、`midl.exe` 与 `bscmake.exe` 会明确报告未实现。
+这是一套工具名兼容层，不是完整 MSVC/WDK/KMDF 工具链或其私有头文件的重实现。
+
 ### 自举
 
 ```bat
@@ -237,10 +360,11 @@ mycl.exe -make -f Makefile.self self
 
 | 测试集 | 结果 |
 |--------|------|
-| C++ 特性审计（49 个探针）| 43 通过，0 编译失败，0 崩溃 |
+| C++ 特性审计（49 个探针）| 49 / 49 |
 | 功能回归 | 28 / 28 |
-| `cl` 参数回归 | 52 / 52 |
-| 内核驱动合规（`-k`）| 8 / 8 |
+| `cl` 参数回归 | 76 / 76 |
+| 具体工程验收 | 7 / 7 |
+| 自举 | 通过 |
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File audit\run.ps1
@@ -271,6 +395,9 @@ placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.m
 | `samples/` | C/C++ 样例、WDM/KMDF 驱动样例、示例 Makefile |
 | `regress_*.ps1` | 回归测试集 |
 | `Makefile.self`、`build.bat` | 宿主自举与自用构建 |
+| `tools/build_toolchain.ps1` | 构建 MSVC/WDK 工具名兼容层 |
+| `tools/toolchain_stub.cpp` | mycl DLL 兼容桩源码 |
+| `toolchain/msvc-compat/` | 生成的工具名兼容目录 |
 | `AUDIT_GAPS.md` | 能力审计与已知限制 |
 
 本仓库不附带 Microsoft SDK/WDK 头文件；请安装 Windows Kits 10 或自行提供
