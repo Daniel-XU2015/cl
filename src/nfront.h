@@ -37,6 +37,7 @@ struct Expr {
     std::string text;                // Str decoded text
     std::string label;               // Str / Global data label
     std::string op;                  // Binary / Unary / Logical / Member access
+    std::string castType;            // C-style / named cast target type
     ExprPtr lhs, rhs;                // Binary operands / Unary operand / Index base
     ExprPtr expr;                    // Assign rhs / Deref operand / lambda call target
     ExprPtr placement;               // New: placement-new buffer address (optional)
@@ -259,7 +260,10 @@ private:
     // Returns the member definition when it belongs to an abiPacked struct
     // with a real byte offset; null otherwise (use the flat slot model).
     const MemberDef* abiMember(const std::string& typeName, const std::string& member) const;
+    int memberByteOffset(const std::string& typeName, const std::string& member) const;
+    int memberByteSize(const std::string& typeName, const std::string& member) const;
     int abiMemberWidth(const Expr* e) const;  // 0 if not an abiPacked member, else byte width
+    int abiByteSizeOfElement(const std::string& typeName) const;
     const MemberDef* findMember(const Expr* e) const;
     int memberCount(const std::string& typeName) const;
     int slotsForType(const std::string& typeName) const;

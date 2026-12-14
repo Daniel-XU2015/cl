@@ -118,6 +118,16 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 7 项检查全部通过：exe 构建与运行返回 0、dll 构建、sys 构建、sys COMPLIANT、
   `-dumpbin -all .sys`、`ntoskrnl.exe!DbgPrint` 导入。
 
+## 真实 C ABI 布局改造
+- 普通 `struct` 默认使用真实字节布局；带方法/继承/模板的 C++ 对象保留原模型。
+- 成员偏移、结构尺寸、局部/全局数组元素宽度、brace/default 初始化、
+  窄类型读写和数组索引全部按真实字节宽度生成。
+- WDK shim 不再需要 `alignas(1)` 特殊标记。`UNICODE_STRING` 为
+  `{Length@0:u16, MaximumLength@2:u16, Buffer@8:ptr}`，sizeof=16。
+- 修复 typedef/下划线标签互解析、嵌套结构悬垂指针、多维数组步进、指针变量窄存储。
+- `regress_cl.ps1` 增加真实 ABI 运行时回归 `samples/probe/p_real_abi.cpp`。
+- 仍是 C/C++ 子集，不是完整 MSVC/WDK/KMDF 工具链。
+
 ## 复现
 ```powershell
 cd mycl

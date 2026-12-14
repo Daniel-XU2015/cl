@@ -681,6 +681,22 @@ const NFront::StructDef* NFront::findStruct(const std::string& name) const {
     if (key.rfind("struct ", 0) == 0) key = key.substr(7);
     if (key.rfind("class ", 0) == 0) key = key.substr(6);
     for (const auto& s : structs_) if (s.name == key) return &s;
+    // WDK headers use `struct _X` with `typedef struct _X X`. Resolve both
+    // spellings without polluting typeAliases_, which would break parsing of
+    // the typedef declaration itself.
+    if (!key.empty() && key[0] == '_') {
+        std::string plain = key.substr(1);
+        for (const auto& s : structs_) if (s.name == plain) return &s;
+    } else {
+        std::string tagged = "_" + key;
+        for (const auto& s : structs_) if (s.name == tagged) return &s;
+    }
+    // typedef aliases created before the definition can still resolve here.
+    // Do not recurse for containers: their aliases point at themselves after
+    // canonicalization and would overflow the stack.
+    if (isContainerType(key)) return nullptr;
+    auto it = typeAliases_.find(key);
+    if (it != typeAliases_.end() && it->second != key) return findStruct(it->second);
     return nullptr;
 }
 
@@ -771,6 +787,24 @@ const NFront::MemberDef* NFront::abiMember(const std::string& typeName, const st
     return nullptr;
 }
 
+int NFront::memberByteOffset(const std::string& typeName, const std::string& member) const {
+    const MemberDef* am = abiMember(typeName, member);
+    if (am) return am->byteOffset;
+    int off = memberOffset(typeName, member);
+    return off > 0 ? off * 8 : (off == 0 ? 0 : -1);
+}
+
+int NFront::memberByteSize(const std::string& typeName, const std::string& member) const {
+    const MemberDef* am = abiMember(typeName, member);
+    return am ? am->byteSize : 8;
+}
+
+int NFront::abiByteSizeOfElement(const std::string& typeName) const {
+    std::string t = typeName;
+    while (!t.empty() && (t[t.size() - 1] == '*' || t[t.size() - 1] == '&')) t.erase(t.size() - 1);
+    return abiByteSize(t);
+}
+
 int NFront::abiMemberWidth(const Expr* e) const {
     if (!e) return 0;
     // Callers pass the whole assignment (`s->Length = x`); the width belongs
@@ -791,7 +825,7 @@ int NFront::abiMemberWidth(const Expr* e) const {
 }
 
 int NFront::memberCount(const std::string& typeName) const {
-    const StructDef* sd = findStruct(typeName);
+    const StructDef* sd = findStruct(memberOwnerTypeName(typeName, typeAliases_));
     return sd ? (int)sd->members.size() : 0;
 }
 
@@ -805,8 +839,10 @@ int NFront::slotsForType(const std::string& typeName) const {
 }
 
 int NFront::structSlots(const std::string& typeName) const {
-    const StructDef* sd = findStruct(typeName);
+    const StructDef* sd = findStruct(memberOwnerTypeName(typeName, typeAliases_));
     if (!sd) return 1;
+    if (sd->abiPacked && sd->totalBytes > 0)
+        return (sd->totalBytes + 7) / 8;
     int total = 0;
     for (size_t i = 0; i < sd->members.size(); ++i)
         total += sd->members[i].isArray ? sd->members[i].arrayLen
@@ -817,6 +853,10 @@ int NFront::structSlots(const std::string& typeName) const {
 int NFront::elemScale(const Expr* e) const {
     if (!e) return 8;
     if (e->kind == Expr::Kind::Str) return 1;
+    if (!e->castType.empty()) {
+        int esz = abiByteSizeOfElement(e->castType);
+        if (esz > 0) return esz;
+    }
     if (e->kind == Expr::Kind::Index) {
         // Element access inherits the element width of its base container.
         if (e->lhs) {
@@ -832,6 +872,12 @@ int NFront::elemScale(const Expr* e) const {
         }
         return 1;
     }
+    if (e->kind == Expr::Kind::Member) {
+        const MemberDef* m = findMember(e);
+        if (m && m->isArray && m->arrayLen > 0 && m->byteSize > 0)
+            return m->byteSize / m->arrayLen;
+        if (m) return m->byteSize > 0 ? m->byteSize : 8;
+    }
     if (e->kind == Expr::Kind::Var) {
         int slot = slotOf(e->name);
         if (slot >= 0) {
@@ -842,8 +888,16 @@ int NFront::elemScale(const Expr* e) const {
                 return li->elemSize;
             }
         }
+        auto pit = parseLocalTypes_.find(e->name);
+        if (pit != parseLocalTypes_.end()) {
+            int esz = abiByteSizeOfElement(pit->second);
+            if (esz > 0) return esz;
+        }
         const GlobalDef* g = findGlobal(e->name);
-        if (g && (g->typeName == "char" || g->kind == GlobalKind::Array)) return 1;
+        if (g && g->kind == GlobalKind::Array) {
+            int esz = abiByteSizeOfElement(g->typeName);
+            return esz > 0 ? esz : 1;
+        }
     }
     if (e->kind == Expr::Kind::Deref && e->expr) return elemScale(e->expr.get());
     return 8;
@@ -902,8 +956,12 @@ int NFront::sizeOfType(const std::string& typeName) const {
         };
         for (const char* s : structNames) if (b == s) { base = 104; break; }
         if (base == 8) {
-            int members = memberCount(b);
-            base = members > 0 ? members * 8 : 8;
+            const StructDef* sd = findStruct(memberOwnerTypeName(b, typeAliases_));
+            if (sd && sd->abiPacked && sd->totalBytes > 0) base = sd->totalBytes;
+            else {
+                int members = memberCount(b);
+                base = members > 0 ? members * 8 : 8;
+            }
         }
     }
     return count > 0 ? count * base : base;
@@ -961,6 +1019,7 @@ int NFront::sizeOfExpr(const Expr* e) const {
         return 8;
     }
     if (e->kind == Expr::Kind::AddrOf || e->kind == Expr::Kind::Deref) return 8;
+    if (e->kind == Expr::Kind::Index) return elemScale(e->lhs.get());
     return 8;
 }
 
@@ -1145,13 +1204,15 @@ bool NFront::parseTemplatePrefix() {
 }
 
 bool NFront::parseStructOrClass() {
+    const Tok* kindTok = peek();
+    const std::string structKind = kindTok ? kindTok->text : std::string();
     ++pos_; // struct / class / union
     // `struct alignas(16) Name` — alignment specifier before the class name.
     // alignas(1) is our marker for "real C ABI byte layout" (abiPacked):
     // such structs lay members out by real sizeof/alignment instead of the
     // flat 8-byte-slot model. Required for WDK structures such as
     // UNICODE_STRING whose kernel ABI is {USHORT,USHORT,PVOID} = {0,2,8}.
-    bool structAbiPacked = false;
+    bool structAbiPacked = (structKind == "struct");
     if (at("alignas")) {
         ++pos_;
         if (at("(")) {
@@ -1189,6 +1250,8 @@ bool NFront::parseStructOrClass() {
     }
     if (sd.name != sourceStructName)
         typeAliases_[sourceStructName] = sd.name;
+    if (!currentClass_.empty() && currentClass_ != sd.name)
+        typeAliases_[currentClass_ + "::" + sourceStructName] = sd.name;
 
     // Single/multiple base-class lists: copy base fields into the derived
     // layout. Virtual dispatch is not lowered yet, but data-member inheritance
@@ -1203,6 +1266,12 @@ bool NFront::parseStructOrClass() {
             if (!take(",")) break;
         }
     }
+
+    // Plain C structs use the real byte ABI by default. C++ constructs that
+    // rely on mycl's flat object model keep the legacy slot layout.
+    bool legacyObjectModel = !bases.empty();
+    if (structKind != "struct") legacyObjectModel = true;
+    if (sd.name.find('<') != std::string::npos) legacyObjectModel = true;
 
     int offset = 0;
     int abiByteCursor = 0;  // real byte layout cursor for abiPacked structs
@@ -1292,6 +1361,7 @@ bool NFront::parseStructOrClass() {
         }
         // Destructor `~Name()` consumes no meaningful codegen here.
         if (at("~")) {
+            legacyObjectModel = true;
             ++pos_;
             while (peek() && peek()->ident) ++pos_;
             if (at("(")) {
@@ -1324,6 +1394,7 @@ bool NFront::parseStructOrClass() {
         }
         // Operator overload: a member function with a sanitized internal name.
         if (at("operator")) {
+            legacyObjectModel = true;
             ++pos_;
             const Tok* opTok = peek();
             if (!opTok) { fail("expected operator token"); currentClass_ = savedClass; return false; }
@@ -1347,6 +1418,7 @@ bool NFront::parseStructOrClass() {
         // Constructor: ClassName(params) has no return type.
         if (peek() && peek()->ident && peek()->text == sourceStructName &&
             peek(1) && peek(1)->text == "(") {
+            legacyObjectModel = true;
             std::string ctor = peek()->text;
             ++pos_;
             size_t ctorBefore = funcs_.size();
@@ -1406,6 +1478,7 @@ bool NFront::parseStructOrClass() {
         ++pos_;
 
         if (at("(")) {
+            legacyObjectModel = true;
             size_t methodBefore = funcs_.size();
             if (!parseFunctionAfterType(type, mname, sd.name, true)) {
                 currentClass_ = savedClass;
@@ -1546,7 +1619,13 @@ bool NFront::parseStructOrClass() {
         save = pos_; (void)save;
     }
     if (!expect("}")) { currentClass_ = savedClass; return false; }
-    if (sd.abiPacked) {
+    // Nested struct parsing can grow structs_ and invalidate `stored`.
+    stored = nullptr;
+    for (auto& s : structs_) if (s.name == sd.name) { stored = &s; break; }
+    if (legacyObjectModel) sd.abiPacked = false;
+    if (stored) stored->abiPacked = sd.abiPacked;
+    if (sd.abiPacked && sd.totalBytes < 1) sd.totalBytes = abiByteCursor > 0 ? abiByteCursor : 8;
+    if (sd.abiPacked && stored) {
         // sizeof(struct) = members rounded up to the struct's max alignment.
         int maxAlign = 1;
         for (const auto& m : stored->members) {
@@ -1555,6 +1634,7 @@ bool NFront::parseStructOrClass() {
         }
         int total = (abiByteCursor + maxAlign - 1) / maxAlign * maxAlign;
         if (total < 1) total = 1;
+        sd.totalBytes = total;
         stored->totalBytes = total;
     }
     // `struct S { ... } var;` declares an instance after the class body.
@@ -1881,19 +1961,23 @@ bool NFront::parseGlobalAfterType(const std::string& typeName, bool isPtr, bool 
     std::vector<uint8_t> bytes;
 
     if (braceInit) {
-        // Array of 8-byte slots: strings become relocations to their literal
-        // labels; integers and nullptr become immediate slot values.
+        // Real C element widths: strings become relocations, integers are
+        // truncated to the declared element width (WCHAR arrays need 2 bytes).
         kind = GlobalKind::Array;
-        bytes.assign(braceItems.size() * 8, 0);
+        int esz = abiByteSizeOfElement(typeName);
+        if (esz < 1) esz = 8;
+        int count = arrayLen > 0 ? arrayLen : (int)braceItems.size();
+        if (count < (int)braceItems.size()) count = (int)braceItems.size();
+        bytes.assign((size_t)count * esz, 0);
         uint32_t base = addRdataBytes(bytes, true);
         for (size_t i = 0; i < braceItems.size(); ++i) {
             const Expr& item = *braceItems[i];
             if (item.kind == Expr::Kind::Str) {
-                addDataFixup(base + (uint32_t)i * 8, item.label);
+                if (esz == 8) addDataFixup(base + (uint32_t)i * esz, item.label);
             } else if (item.kind == Expr::Kind::Num) {
                 uint64_t v = (uint64_t)item.num;
-                for (int b = 0; b < 8; ++b)
-                    rdata_[base + i * 8 + b] = (uint8_t)(v >> (8 * b));
+                for (int b = 0; b < esz; ++b)
+                    rdata_[base + i * esz + b] = (uint8_t)(v >> (8 * b));
             }
         }
         addDataLabel(label, base);
@@ -1919,8 +2003,16 @@ bool NFront::parseGlobalAfterType(const std::string& typeName, bool isPtr, bool 
     } else {
         int64_t value = 0;
         if (init && init->kind == Expr::Kind::Num) value = init->num;
-        if (isPtr) kind = GlobalKind::Pointer;
-        for (int i = 0; i < 8; ++i) bytes.push_back((uint8_t)((uint64_t)value >> (8 * i)));
+        int total = abiByteSizeOfElement(typeName);
+        if (memberCount(typeName) > 0 && total > 0) {
+            kind = GlobalKind::Array;
+            bytes.assign(total, 0);
+            for (int b = 0; b < 8 && b < total; ++b)
+                bytes[b] = (uint8_t)((uint64_t)value >> (8 * b));
+        } else {
+            if (isPtr) kind = GlobalKind::Pointer;
+            for (int i = 0; i < 8; ++i) bytes.push_back((uint8_t)((uint64_t)value >> (8 * i)));
+        }
         uint32_t off = addRdataBytes(bytes, true);
         addDataLabel(label, off);
     }
@@ -2701,9 +2793,13 @@ StmtPtr NFront::parseDeclOrExpr() {
                         arrayRowLen_[s->name] = dim; // innermost stride (last dim)
                     }
                 }
-                int parsedBytes = 8;
-                if (s->arrayLen > 0) parsedBytes = s->arrayLen * 8;
-                else if (memberCount(type) > 0) parsedBytes = memberCount(type) * 8;
+                int parsedBytes = abiByteSizeOfElement(type);
+                if (parsedBytes < 1) parsedBytes = 8;
+                if (s->arrayLen > 0) parsedBytes = s->arrayLen * abiByteSizeOfElement(type);
+                else if (memberCount(type) > 0) {
+                    int structBytes = abiByteSize(type);
+                    if (structBytes > 0) parsedBytes = structBytes;
+                }
                 parseLocalSizes_[s->name] = parsedBytes;
                 if (at("{")) { // brace initializer: T x{a, b} or T a[2][2]={{..},{..}};
                     s->braceInit = true;
@@ -3129,7 +3225,9 @@ ExprPtr NFront::parseUnary() {
             err_.clear();
             errTok_ = -1;
         } else {
-            return parseUnary();
+            ExprPtr casted = parseUnary();
+            if (casted) casted->castType = ty;
+            return casted;
         }
     }
     if (t && (t->text == "-" || t->text == "+" || t->text == "!" ||
@@ -3814,8 +3912,8 @@ void NFront::emitAddr(X64& as, const Expr& e) {
                 }
             }
             as.movRM(Reg::RAX, Reg::RBP, -8 * (thisSlot + 1));
-            const MemberDef* am = abiMember(currentClass_, e.name);
-            as.addRI(Reg::RAX, am ? am->byteOffset : off * 8);
+            int byteOff = memberByteOffset(currentClass_, e.name);
+            as.addRI(Reg::RAX, byteOff >= 0 ? byteOff : off * 8);
             // A by-reference capture stores the original object's address.
             // Taking its address must yield that stored pointer, not the
             // address of the closure slot that holds the pointer.
@@ -3833,6 +3931,10 @@ void NFront::emitAddr(X64& as, const Expr& e) {
         break;
     case Expr::Kind::Index: {
         int scale = elemScale(e.lhs.get());
+        const MemberDef* baseMember = findMember(e.lhs.get());
+        if (baseMember && baseMember->isArray && baseMember->arrayLen > 0 &&
+            baseMember->byteSize > 0)
+            scale = baseMember->byteSize / baseMember->arrayLen;
         Expr* base = e.lhs.get();
         // Nested index on a flattened multi-dimensional array:
         // a[i][j] -> base + (i * rowLen + j) * scale. Detect the chain root
@@ -3851,11 +3953,11 @@ void NFront::emitAddr(X64& as, const Expr& e) {
                     emitExpr(as, *e.expr);              // j
                     as.pop(Reg::RCX);
                     as.addRR(Reg::RAX, Reg::RCX);       // RAX = i*rowLen + j
-                    as.movRR(Reg::RCX, Reg::RAX);
-                    // Each slot is 8 bytes in the flat model; convert the
-                    // flattened element index into a byte displacement.
-                    as.shlRI(Reg::RCX, 3);
-                    as.push(Reg::RCX);
+                    // Convert the flattened element index into a byte
+                    // displacement using the declared element width.
+                    as.movRI(Reg::RDX, (uint64_t)scale);
+                    as.imulRR(Reg::RDX, Reg::RAX);
+                    as.push(Reg::RDX);
                     // base address of the array
                     if (root->kind == Expr::Kind::Var)
                         emitAddr(as, *root);
@@ -3918,10 +4020,8 @@ void NFront::emitAddr(X64& as, const Expr& e) {
         }
         const std::string ownerT = memberOwnerTypeName(typeName.empty() ? currentClass_ : typeName,
                                                         typeAliases_);
-        int off = memberOffset(ownerT, e.name);
-        const MemberDef* am = abiMember(ownerT, e.name);
-        if (am) as.addRI(Reg::RAX, am->byteOffset);
-        else if (off > 0) as.addRI(Reg::RAX, off * 8);
+        int byteOff = memberByteOffset(ownerT, e.name);
+        if (byteOff > 0) as.addRI(Reg::RAX, byteOff);
         break;
     }
     default:
@@ -4124,9 +4224,14 @@ void NFront::emitAssign(X64& as, const Expr& e) {
         // Narrow stores for byte/word-sized lvalues (char element or an
         // abiPacked struct member): an 8-byte store would clobber neighbours.
         int aw = abiMemberWidth(&e);   // real width for abiPacked member (2/4/8)
-        int sc = elemScale(e.lhs.get());
-        if (aw == 2) as.movWordMR(Reg::RDX, 0, Reg::RAX);
-        else if (aw == 4) as.movDwordMR(Reg::RDX, 0, Reg::RAX);
+        // A pointer/int local occupies a full 8-byte slot; element width only
+        // applies to dereference and indexing lvalues.
+        int sc = 8;
+        if (e.lhs && (e.lhs->kind == Expr::Kind::Index ||
+                      e.lhs->kind == Expr::Kind::Deref))
+            sc = elemScale(e.lhs.get());
+        if (aw == 2 || sc == 2) as.movWordMR(Reg::RDX, 0, Reg::RAX);
+        else if (aw == 4 || sc == 4) as.movDwordMR(Reg::RDX, 0, Reg::RAX);
         else if (aw == 1 || sc == 1) as.movByteMR(Reg::RDX, 0, Reg::RAX);
         else as.movMR(Reg::RDX, 0, Reg::RAX);
         return;
@@ -4765,14 +4870,14 @@ void NFront::emitExpr(X64& as, const Expr& e) {
                 }
             }
             as.movRM(Reg::RAX, Reg::RBP, -8 * (thisSlot + 1));
-            const MemberDef* am = abiMember(currentClass_, e.name);
-            as.addRI(Reg::RAX, am ? am->byteOffset : off * 8);
-            if (am && am->byteSize == 2) {
+            int byteOff = memberByteOffset(currentClass_, e.name);
+            int byteWidth = memberByteSize(currentClass_, e.name);
+            as.addRI(Reg::RAX, byteOff >= 0 ? byteOff : off * 8);
+            if (byteWidth == 2) {
                 as.movWordRM(Reg::EAX, Reg::RAX, 0);
-                as.movzxRR(Reg::EAX, Reg::EAX);
-            } else if (am && am->byteSize == 4) {
+            } else if (byteWidth == 4) {
                 as.movDwordRM(Reg::EAX, Reg::RAX, 0);
-            } else if (am && am->byteSize == 1) {
+            } else if (byteWidth == 1) {
                 as.movByteRM(Reg::EAX, Reg::RAX, 0);
                 as.movzxRR(Reg::EAX, Reg::EAX);
             } else {
@@ -4806,7 +4911,6 @@ void NFront::emitExpr(X64& as, const Expr& e) {
         const MemberDef* am = abiMember(ownerT, e.name);
         if (am && am->byteSize == 2) {
             as.movWordRM(Reg::EAX, Reg::RAX, 0);
-            as.movzxRR(Reg::EAX, Reg::EAX);
         } else if (am && am->byteSize == 4) {
             as.movDwordRM(Reg::EAX, Reg::RAX, 0);
         } else if ((am && am->byteSize == 1) || elemScale(&e) == 1) {
@@ -4818,15 +4922,21 @@ void NFront::emitExpr(X64& as, const Expr& e) {
         break;
     }
     case Expr::Kind::Deref:
-    case Expr::Kind::Index:
+    case Expr::Kind::Index: {
         emitAddr(as, e);
-        if (elemScale(e.kind == Expr::Kind::Index ? e.lhs.get() : &e) == 1) {
+        int esz = elemScale(e.kind == Expr::Kind::Index ? e.lhs.get() : &e);
+        if (esz == 1) {
             as.movByteRM(Reg::EAX, Reg::RAX, 0);
             as.movzxRR(Reg::EAX, Reg::EAX);
+        } else if (esz == 2) {
+            as.movWordRM(Reg::EAX, Reg::RAX, 0);
+        } else if (esz == 4) {
+            as.movDwordRM(Reg::EAX, Reg::RAX, 0);
         } else {
             as.movRM(Reg::RAX, Reg::RAX, 0);
         }
         break;
+    }
     case Expr::Kind::Assign:
         emitAssign(as, e);
         break;
@@ -5059,16 +5169,33 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
         if (s.braceInit && slot >= 0) {
             const LocalInfo* li = localInfo(slot);
             int slots = li ? li->slots : s.arrayLen;
-            for (size_t i = 0; i < s.initList.size() && i < (size_t)slots; ++i) {
+            int baseDisp = -8 * (slot + slots);
+            const StructDef* initSd = li && li->isStruct
+                ? findStruct(memberOwnerTypeName(li->typeName, typeAliases_)) : nullptr;
+            for (size_t i = 0; i < s.initList.size(); ++i) {
                 const Expr& item = *s.initList[i];
+                int disp = baseDisp;
+                int width = 8;
+                if (initSd && initSd->abiPacked && i < initSd->members.size()) {
+                    const MemberDef& md = initSd->members[i];
+                    disp += md.byteOffset >= 0 ? md.byteOffset : md.offset * 8;
+                    width = md.byteSize > 0 ? md.byteSize : 8;
+                } else {
+                    int esz = li && li->isArray && li->elemSize > 0 ? li->elemSize : 8;
+                    disp += (int)i * esz;
+                    width = esz;
+                }
                 if (item.kind == Expr::Kind::Str) as.leaRIP(Reg::RAX, item.label);
-                else if (item.kind == Expr::Kind::Num) as.movEI(Reg::EAX, (int32_t)item.num);
+                else if (item.kind == Expr::Kind::Num) as.movRI(Reg::RAX, (uint64_t)item.num);
                 else if (item.kind == Expr::Kind::Var) {
                     const GlobalDef* g = findGlobal(item.name);
                     if (g) as.leaRIP(Reg::RAX, g->label);
                     else emitExpr(as, item);
                 } else emitExpr(as, item);
-                as.movMR(Reg::RBP, -8 * (slot + slots - (int)i), Reg::RAX);
+                if (width == 1) as.movByteMR(Reg::RBP, disp, Reg::RAX);
+                else if (width == 2) as.movWordMR(Reg::RBP, disp, Reg::RAX);
+                else if (width == 4) as.movDwordMR(Reg::RBP, disp, Reg::RAX);
+                else as.movMR(Reg::RBP, disp, Reg::RAX);
             }
             break;
         }
@@ -5173,11 +5300,13 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
                 // Default-construct every member. Struct slots are laid out
                 // toward lower addresses; member slot m lives at
                 // RBP - 8 * (slot + li->slots - m).
-                const StructDef* sd = findStruct(baseTypeName(li->typeName));
+                const StructDef* sd = findStruct(memberOwnerTypeName(li->typeName, typeAliases_));
                 if (sd) {
+                    int structBase = -8 * (slot + li->slots);
                     for (size_t mi = 0; mi < sd->members.size(); ++mi) {
                         const MemberDef& m = sd->members[mi];
-                        int first = slot + li->slots - m.offset;
+                        int byteDisp = structBase + (m.byteOffset >= 0 ? m.byteOffset : m.offset * 8);
+                        int initWidth = m.byteSize > 0 ? m.byteSize : 8;
                         std::string b = baseTypeName(m.typeName);
                         bool strLike = b.rfind("string", 0) == 0 ||
                                        b.rfind("basic_string", 0) == 0;
@@ -5188,25 +5317,29 @@ void NFront::emitStmt(X64& as, const Stmt& s, const std::string& endLabel) {
                             std::string text;
                             if (m.hasDefault && m.defaultIsStr) text = m.defaultText;
                             as.leaRIP(Reg::RAX, addStringLiteral(text));
-                            as.movMR(Reg::RBP, -8 * first, Reg::RAX);
+                            as.movMR(Reg::RBP, byteDisp, Reg::RAX);
                         } else if (vec || map) {
                             emitHeapAlloc(as, map ? 256 : 64);
-                            as.movMR(Reg::RBP, -8 * first, Reg::RAX);
+                            as.movMR(Reg::RBP, byteDisp, Reg::RAX);
                             as.xorRR(Reg::RAX, Reg::RAX);
-                            as.movMR(Reg::RBP, -8 * (first - 1), Reg::RAX);
+                            as.movMR(Reg::RBP, byteDisp + 8, Reg::RAX);
                             if (vec) {
                                 as.movEI(Reg::EAX, 8);
-                                as.movMR(Reg::RBP, -8 * (first - 2), Reg::RAX);
+                                as.movMR(Reg::RBP, byteDisp + 16, Reg::RAX);
                             }
                         } else if (unique) {
                             as.xorRR(Reg::RAX, Reg::RAX);
-                            as.movMR(Reg::RBP, -8 * first, Reg::RAX);
-                        } else if (m.hasDefault) {
-                            as.movRI(Reg::RAX, (uint64_t)m.defaultNum);
-                            as.movMR(Reg::RBP, -8 * first, Reg::RAX);
+                            as.movMR(Reg::RBP, byteDisp, Reg::RAX);
+                        } else if (m.hasDefault || initWidth <= 8) {
+                            if (m.hasDefault) as.movRI(Reg::RAX, (uint64_t)m.defaultNum);
+                            else as.xorRR(Reg::RAX, Reg::RAX);
+                            if (initWidth == 1) as.movByteMR(Reg::RBP, byteDisp, Reg::RAX);
+                            else if (initWidth == 2) as.movWordMR(Reg::RBP, byteDisp, Reg::RAX);
+                            else if (initWidth == 4) as.movDwordMR(Reg::RBP, byteDisp, Reg::RAX);
+                            else as.movMR(Reg::RBP, byteDisp, Reg::RAX);
                         } else {
                             as.xorRR(Reg::RAX, Reg::RAX);
-                            as.movMR(Reg::RBP, -8 * first, Reg::RAX);
+                            as.movMR(Reg::RBP, byteDisp, Reg::RAX);
                         }
                     }
                 }
@@ -5444,7 +5577,8 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
                 break;
             case Stmt::Kind::Decl: {
                 int slots = 1;
-                int elem = (s.typeName == "char" && s.isPtr) ? 1 : 8;
+                int elem = self->abiByteSizeOfElement(s.typeName);
+                if (elem < 1) elem = 8;
                 bool arr = s.arrayLen > 0;
                 bool cont = !arr && self->isContainerType(s.typeName);
                 // A pointer-to-struct (`B* p`) is a single pointer slot, not
@@ -5457,8 +5591,11 @@ bool NFront::emitFunction(X64& as, const Function& fn, const std::string& label,
                 std::string tn = s.typeName;
                 std::string base = self->baseTypeName(tn);
                 if (s.isRef) { slots = 1; elem = 8; }
-                if (arr) slots = s.arrayLen;
                 if (stru) slots = self->structSlots(tn);
+                if (arr) {
+                    int esz = elem > 0 ? elem : 8;
+                    slots = (s.arrayLen * esz + 7) / 8;
+                }
                 if (cont) {
                     slots = 3;
                     // std::string is a single pointer to an rdata literal.
