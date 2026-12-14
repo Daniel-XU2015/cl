@@ -128,6 +128,15 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - `regress_cl.ps1` 增加真实 ABI 运行时回归 `samples/probe/p_real_abi.cpp`。
 - 仍是 C/C++ 子集，不是完整 MSVC/WDK/KMDF 工具链。
 
+## MSVC/WDK/KMDF 工具链外壳
+- 增加 `tools/build_toolchain.ps1`：构建 mycl 并按进程名分发到
+  `cl.exe` / `link.exe` / `lib.exe` / `dumpbin.exe` / `editbin.exe`。
+- `lib.exe` 生成 mycl `.lib` 归档，`link.exe` 可展开并链接其中的对象；
+  `cl.exe /kernel` + `link.exe /SUBSYSTEM:NATIVE` 可产出 `.sys`。
+- 指定 DLL 名由 `tools/toolchain_stub.cpp` 生成兼容桩，不冒充 Microsoft 组件。
+- `rc/mt/ml/ml64/midl/bscmake` 明确报告未实现；不是完整 MSVC/WDK 工具链。
+- 全头文件仍不支持：WDM/NTDDK/NTIFS/KMDF 仅映射到 mycl 子集 shim。
+
 ## 复现
 ```powershell
 cd mycl

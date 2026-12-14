@@ -151,6 +151,34 @@ $o = Run @("/nologo", "/std:c++17", "/EHsc", "samples/probe/p_real_abi.cpp", "/F
 Ok "real C ABI WDK struct compiles" ((Test-Path cl_real_abi.exe) -and $o -match "linked")
 if (Test-Path cl_real_abi.exe) { & .\cl_real_abi.exe; Ok "real C ABI WDK struct layout" ($LASTEXITCODE -eq 0) }
 
+# --- MSVC/WDK toolchain aliases ---
+$tc = Join-Path $PWD "toolchain\msvc-compat"
+if (-not (Test-Path (Join-Path $tc "cl.exe"))) {
+    & .\tools\build_toolchain.ps1 > $null 2>&1
+}
+$toolNames = @("cl.exe","c1.dll","c1xx.dll","c2.dll","link.exe","lib.exe","rc.exe",
+               "mt.exe","ml.exe","ml64.exe","midl.exe","editbin.exe","dumpbin.exe",
+               "bscmake.exe","mspdb140.dll","mspdbcore.dll","mspdbcmf.dll")
+$missing = 0
+foreach ($n in $toolNames) { if (-not (Test-Path (Join-Path $tc $n))) { $missing++ } }
+Ok "toolchain alias files present" ($missing -eq 0)
+if (Test-Path (Join-Path $tc "cl.exe")) {
+    $tcHelp = & (Join-Path $tc "cl.exe") "/?" 2>&1 | Out-String
+    Ok "toolchain cl.exe dispatch" ($tcHelp -match "cl C/C\+\+ compiler driver")
+    $stub = & (Join-Path $tc "ml64.exe") "/?" 2>&1 | Out-String
+    Ok "toolchain stub tools are explicit" ($stub -match "not lowered by mycl")
+
+    Set-Content -Path tc_a.cpp -Value "int tc_add(int a, int b) { return a + b; }" -Encoding ascii
+    Set-Content -Path tc_b.cpp -Value "int tc_add(int a, int b); int main() { return tc_add(40, 2); }" -Encoding ascii
+    Remove-Item tc_a.obj, tc_b.obj, tc.lib, tc.exe -ErrorAction SilentlyContinue
+    & (Join-Path $tc "cl.exe") /nologo /c tc_a.cpp /Fo:tc_a.obj > $null 2>&1
+    & (Join-Path $tc "cl.exe") /nologo /c tc_b.cpp /Fo:tc_b.obj > $null 2>&1
+    & (Join-Path $tc "lib.exe") /OUT:tc.lib tc_a.obj > $null 2>&1
+    & (Join-Path $tc "link.exe") /OUT:tc.exe tc_b.obj tc.lib > $null 2>&1
+    if (Test-Path tc.exe) { & .\tc.exe }
+    Ok "toolchain cl/lib/link roundtrip" ((Test-Path tc.lib) -and (Test-Path tc.exe) -and ($LASTEXITCODE -eq 42))
+}
+
 # --- driver safety: reject kernel images that use user-mode imports ---
 Remove-Item cl_bad_kernel.sys, cl_bad_import.sys -ErrorAction SilentlyContinue
 $o = Run @("/nologo", "/sys", "/wdm", "samples/probe/p_bad_kernel_import.c", "/Fe:cl_bad_kernel.sys")

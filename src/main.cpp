@@ -5,6 +5,7 @@
 #include "fuzz.h"
 #include "make.h"
 #include "pe.h"
+#include "pegen.h"
 #include "tokenizer.h"
 #include "wdk.h"
 
@@ -696,6 +697,99 @@ static int runCompile(const std::vector<std::string>& rawArgs) {
 }
 
 // ---------------- entry ----------------
+static std::string toolName(const char* p) {
+    if (!p) return std::string();
+    std::string s(p);
+    size_t slash = s.find_last_of("/\\");
+    if (slash != std::string::npos) s = s.substr(slash + 1);
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c >= 'A' && c <= 'Z') s[i] = (char)(c - 'A' + 'a');
+    }
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, ".exe") == 0)
+        s.erase(s.size() - 4);
+    return s;
+}
+
+static int runToolLink(const std::vector<std::string>& argvIn) {
+    std::vector<std::string> args;
+    args.push_back("-link");
+    for (size_t i = 0; i < argvIn.size(); ++i) {
+        const std::string& a = argvIn[i];
+        if (a.empty()) continue;
+        if (a == "/?" || a == "-?" || a == "--help") {
+            std::printf("mycl link.exe compatibility driver\n"
+                        "  link /OUT:file.exe obj... [.lib...]\n"
+                        "  /SUBSYSTEM:NATIVE maps to -sys; other MSVC linker flags are ignored\n");
+            return 0;
+        }
+        if (a.size() > 5 && a.compare(0, 5, "/OUT:") == 0) {
+            args.push_back("-o"); args.push_back(a.substr(5)); continue;
+        }
+        if (a.size() > 5 && a.compare(0, 5, "/out:") == 0) {
+            args.push_back("-o"); args.push_back(a.substr(5)); continue;
+        }
+        {
+            std::string low = a;
+            for (size_t k = 0; k < low.size(); ++k)
+                if (low[k] >= 'A' && low[k] <= 'Z') low[k] = (char)(low[k] - 'A' + 'a');
+            if (low == "/subsystem:native" || low == "-subsystem:native" ||
+                low == "/driver" || low == "/kernel") {
+                args.push_back("-sys"); continue;
+            }
+        }
+        if (a == "/DLL" || a == "/dll") { args.push_back("-dll"); continue; }
+        // Accepted but irrelevant to mycl's PE writer.
+        if (a[0] == '/' || a[0] == '-') continue;
+        args.push_back(a);
+    }
+    return runCompile(args);
+}
+
+static int runToolLib(const std::vector<std::string>& argvIn) {
+    std::string out = "a.lib";
+    std::vector<std::string> objs;
+    for (size_t i = 0; i < argvIn.size(); ++i) {
+        const std::string& a = argvIn[i];
+        if (a == "/?" || a == "-?" || a == "--help") {
+            std::printf("mycl lib.exe compatibility driver\n"
+                        "  lib /OUT:file.lib obj...\n");
+            return 0;
+        }
+        if (a.size() > 5 && a.compare(0, 5, "/OUT:") == 0) { out = a.substr(5); continue; }
+        if (a.size() > 5 && a.compare(0, 5, "/out:") == 0) { out = a.substr(5); continue; }
+        if (a[0] == '/' || a[0] == '-') continue;
+        objs.push_back(a);
+    }
+    if (objs.empty()) {
+        std::fprintf(stderr, "mycl-lib: error: no object files\n");
+        return 2;
+    }
+    std::string err;
+    if (!writeLibrary(out, objs, err)) {
+        std::fprintf(stderr, "mycl-lib: error: %s\n", err.c_str());
+        return 2;
+    }
+    std::printf("mycl: library %s (%zu objects)\n", out.c_str(), objs.size());
+    return 0;
+}
+
+
+
+static int runToolStub(const std::string& tool, const std::vector<std::string>& argvIn) {
+    if (!argvIn.empty() && (argvIn[0] == "/?" || argvIn[0] == "-?" ||
+                            argvIn[0] == "--help")) {
+        std::printf("mycl %s compatibility tool\n"
+                    "  This tool is not lowered by mycl; use a real MSVC/WDK installation\n"
+                    "  for %s-specific inputs.\n", tool.c_str(), tool.c_str());
+        return 0;
+    }
+    std::fprintf(stderr,
+                 "mycl-%s: error: tool '%s' is not implemented in the mycl subset\n",
+                 tool.c_str(), tool.c_str());
+    return 2;
+}
+
 int main(int argc, char** argv) {
 #ifdef MYCL_SELF_HOST
 #endif
@@ -706,6 +800,50 @@ int main(int argc, char** argv) {
 #endif
     std::vector<std::string> rawArgs;
     for (int ai = 1; ai < argc; ++ai) rawArgs.push_back(argv[ai]);
+    // Tool compatibility aliases: copy mycl.exe under these names. This is a
+    // real mycl backend driver, not a Microsoft binary.
+    {
+        std::string tool = toolName(argc > 0 ? argv[0] : 0);
+        if (tool == "link") return runToolLink(rawArgs);
+        if (tool == "lib") return runToolLib(rawArgs);
+        if (tool == "dumpbin") {
+            std::vector<std::string> injected;
+            injected.push_back("-dumpbin");
+            for (size_t i = 0; i < rawArgs.size(); ++i) {
+                const std::string& a = rawArgs[i];
+                if (a.size() > 1 && a[0] == '/' && a[1] != '/' && a[1] != '?')
+                    injected.push_back("-" + a.substr(1));
+                else
+                    injected.push_back(a);
+            }
+            bool hasMode = false;
+            for (size_t i = 0; i < injected.size(); ++i) {
+                if (injected[i] != "-dumpbin" && injected[i][0] == '-') hasMode = true;
+            }
+            if (!hasMode) injected.push_back("-k");
+            rawArgs = injected;
+        } else if (tool == "editbin") {
+            std::vector<std::string> injected;
+            injected.push_back("-dumpbin");
+            bool fix = false;
+            for (size_t i = 0; i < rawArgs.size(); ++i) {
+                const std::string& a = rawArgs[i];
+                std::string low = a;
+                for (size_t k = 0; k < low.size(); ++k)
+                    if (low[k] >= 'A' && low[k] <= 'Z') low[k] = (char)(low[k] - 'A' + 'a');
+                if (low == "/release" || low == "/checksum") { fix = true; continue; }
+                if (a.size() > 1 && a[0] == '/' && a[1] != '/' && a[1] != '?')
+                    injected.push_back("-" + a.substr(1));
+                else
+                    injected.push_back(a);
+            }
+            injected.push_back(fix ? "-fixchecksum" : "-k");
+            rawArgs = injected;
+        }
+        if (tool == "rc" || tool == "mt" || tool == "ml" || tool == "ml64" ||
+            tool == "midl" || tool == "bscmake")
+            return runToolStub(tool, rawArgs);
+    }
     // Accept MSVC cl spelling anywhere in the command line. Mode dispatch and
     // compile parsing both consume the normalized -option form.
     {

@@ -741,6 +741,10 @@ static bool isObjectInput(const std::string& p) {
     return p.size() >= 4 && p.compare(p.size() - 4, 4, ".obj") == 0;
 }
 
+static bool isLibraryInput(const std::string& p) {
+    return p.size() >= 4 && p.compare(p.size() - 4, 4, ".lib") == 0;
+}
+
 int runNativeBuild(const JobOptions& job) {
     if (job.dryRun) {
         for (const auto& input : job.inputs) {
@@ -770,6 +774,29 @@ int runNativeBuild(const JobOptions& job) {
             std::string input = job.inputs[inputIdx];
             std::string err;
             ObjImage obj;
+            if (isLibraryInput(input)) {
+                std::vector<ObjImage> members;
+                if (!readLibrary(input, members, err)) {
+                    emitDiag(job, input, err, true);
+                    return 2;
+                }
+                for (size_t m = 0; m < members.size(); ++m) {
+                    if (job.driverMode) {
+                        for (size_t k = 0; k < members[m].imports.size(); ++k) {
+                            if (!isKernelModeImportDll(members[m].imports[k].dll)) {
+                                std::fprintf(stderr,
+                                             "mycl: driver safety: library '%s' imports "
+                                             "user-mode DLL '%s'\n",
+                                             input.c_str(),
+                                             members[m].imports[k].dll.c_str());
+                                return 2;
+                            }
+                        }
+                    }
+                    objs.push_back(std::move(members[m]));
+                }
+                continue;
+            }
             if (isObjectInput(input)) {
                 if (!readRelocatableObject(input, obj, err)) {
                     emitDiag(job, input, err, true);

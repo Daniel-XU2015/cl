@@ -1,0 +1,28 @@
+﻿{
+    "implemented":  [
+                        "cl",
+                        "link",
+                        "lib",
+                        "dumpbin",
+                        "editbin"
+                    ],
+    "name":  "mycl MSVC/WDK/KMDF compatibility toolchain",
+    "dll_stubs":  [
+                      "c1.dll",
+                      "c1xx.dll",
+                      "c2.dll",
+                      "mspdb140.dll",
+                      "mspdbcore.dll",
+                      "mspdbcmf.dll"
+                  ],
+    "wdk_headers":  "mycl_wdk_shim.h (supported C/C++ subset only)",
+    "note":  "Driver tools are copies of mycl.exe selected by argv[0]. DLLs are mycl compatibility stubs, not Microsoft components.",
+    "stubs":  [
+                  "rc",
+                  "mt",
+                  "ml",
+                  "ml64",
+                  "midl",
+                  "bscmake"
+              ]
+}

@@ -93,6 +93,10 @@ struct ObjImage {
 
 bool writeRelocatableObject(const std::string& path, const ObjImage& obj, std::string& err);
 bool readRelocatableObject(const std::string& path, ObjImage& obj, std::string& err);
+// mycl static library: a simple archive of complete mycl .obj files.
+bool writeLibrary(const std::string& path,
+                  const std::vector<std::string>& objPaths, std::string& err);
+bool readLibrary(const std::string& path, std::vector<ObjImage>& objs, std::string& err);
 
 // Links one or more objects into a single PE image. Labels beginning with '.'
 // are TU-local; other labels are global and must have exactly one definition.

@@ -758,6 +758,79 @@ bool writeRelocatableObject(const std::string& path, const ObjImage& obj, std::s
     return writeFileBytes(path, out, err);
 }
 
+static const char kLibMagic[16] = { 'M','Y','C','L','L','I','B','1',0,0,0,0,0,0,0,0 };
+
+bool writeLibrary(const std::string& path,
+                  const std::vector<std::string>& objPaths, std::string& err) {
+    err.clear();
+    std::vector<uint8_t> out(kLibMagic, kLibMagic + sizeof kLibMagic);
+    put32(out, out.size(), (uint32_t)objPaths.size());
+    for (size_t i = 0; i < objPaths.size(); ++i) {
+        FILE* f = std::fopen(objPaths[i].c_str(), "rb");
+        if (!f) { err = "cannot read object '" + objPaths[i] + "'"; return false; }
+        std::vector<uint8_t> data;
+        char buf[8192]; size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+            data.insert(data.end(), buf, buf + n);
+        std::fclose(f);
+        if (data.size() < 40 || std::memcmp(data.data(), kObjMagic, 8) != 0) {
+            err = "not a mycl object: '" + objPaths[i] + "'";
+            return false;
+        }
+        std::string name = objPaths[i];
+        size_t slash = name.find_last_of("\\/");
+        if (slash != std::string::npos) name = name.substr(slash + 1);
+        put32(out, out.size(), (uint32_t)name.size());
+        out.insert(out.end(), name.begin(), name.end());
+        put32(out, out.size(), (uint32_t)data.size());
+        out.insert(out.end(), data.begin(), data.end());
+    }
+    FILE* w = std::fopen(path.c_str(), "wb");
+    if (!w) { err = "cannot write library '" + path + "'"; return false; }
+    size_t n = std::fwrite(out.data(), 1, out.size(), w);
+    std::fclose(w);
+    if (n != out.size()) { err = "short write to '" + path + "'"; return false; }
+    return true;
+}
+
+bool readLibrary(const std::string& path, std::vector<ObjImage>& objs, std::string& err) {
+    err.clear();
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) { err = "cannot read library '" + path + "'"; return false; }
+    std::vector<uint8_t> d;
+    char buf[8192]; size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
+        d.insert(d.end(), buf, buf + n);
+    std::fclose(f);
+    if (d.size() < 20 || std::memcmp(d.data(), kLibMagic, sizeof kLibMagic) != 0) {
+        err = "not a mycl library: '" + path + "'";
+        return false;
+    }
+    size_t p = sizeof kLibMagic;
+    uint32_t count = get32(d, p); p += 4;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (p + 4 > d.size()) { err = "truncated library"; return false; }
+        uint32_t nameLen = get32(d, p); p += 4;
+        if (p + nameLen + 4 > d.size()) { err = "truncated library"; return false; }
+        p += nameLen;
+        uint32_t dataLen = get32(d, p); p += 4;
+        if (p + dataLen > d.size()) { err = "truncated library"; return false; }
+        // Reuse the object decoder through a temporary file to keep one parser.
+        std::string tmp = path + ".mycl-obj-tmp";
+        FILE* t = std::fopen(tmp.c_str(), "wb");
+        if (!t) { err = "cannot write temporary object"; return false; }
+        std::fwrite(d.data() + p, 1, dataLen, t);
+        std::fclose(t);
+        ObjImage obj;
+        bool ok = readRelocatableObject(tmp, obj, err);
+        std::remove(tmp.c_str());
+        if (!ok) return false;
+        objs.push_back(std::move(obj));
+        p += dataLen;
+    }
+    return true;
+}
+
 bool readRelocatableObject(const std::string& path, ObjImage& obj, std::string& err) {
     err.clear();
     FILE* f = std::fopen(path.c_str(), "rb");
