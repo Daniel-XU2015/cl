@@ -122,7 +122,7 @@ enum {
     DISPATCH_LEVEL = 2
 };
 
-struct alignas(1) _UNICODE_STRING {
+struct _UNICODE_STRING {
     USHORT Length;
     USHORT MaximumLength;
     PVOID Buffer;
@@ -130,7 +130,7 @@ struct alignas(1) _UNICODE_STRING {
 typedef struct _UNICODE_STRING UNICODE_STRING;
 typedef struct _UNICODE_STRING* PUNICODE_STRING;
 
-struct alignas(1) _OBJECT_ATTRIBUTES {
+struct _OBJECT_ATTRIBUTES {
     ULONG Length;
     PVOID RootDirectory;
     UNICODE_STRING* ObjectName;
@@ -141,20 +141,20 @@ struct alignas(1) _OBJECT_ATTRIBUTES {
 typedef struct _OBJECT_ATTRIBUTES OBJECT_ATTRIBUTES;
 typedef struct _OBJECT_ATTRIBUTES* POBJECT_ATTRIBUTES;
 
-struct alignas(1) _IO_STATUS_BLOCK {
+struct _IO_STATUS_BLOCK {
     NTSTATUS Status;
     ULONG_PTR Information;
 };
 typedef struct _IO_STATUS_BLOCK IO_STATUS_BLOCK;
 typedef struct _IO_STATUS_BLOCK* PIO_STATUS_BLOCK;
 
-struct alignas(1) _FILE_DISPOSITION_INFORMATION {
+struct _FILE_DISPOSITION_INFORMATION {
     BOOLEAN DeleteFile;
 };
 typedef struct _FILE_DISPOSITION_INFORMATION FILE_DISPOSITION_INFORMATION;
 typedef struct _FILE_DISPOSITION_INFORMATION* PFILE_DISPOSITION_INFORMATION;
 
-struct alignas(1) _LARGE_INTEGER {
+struct _LARGE_INTEGER {
     ULONG LowPart;
     long HighPart;
     ULONG64 QuadPart;
@@ -162,7 +162,7 @@ struct alignas(1) _LARGE_INTEGER {
 typedef struct _LARGE_INTEGER LARGE_INTEGER;
 typedef struct _LARGE_INTEGER* PLARGE_INTEGER;
 
-struct alignas(1) _IRP {
+struct _IRP {
     PVOID Header[6];
     IO_STATUS_BLOCK IoStatus;
     PVOID UserBuffer;
@@ -172,7 +172,7 @@ typedef struct _IRP IRP;
 typedef struct _IRP* PIRP;
 typedef struct _IRP* PIRP_TYPED;
 
-struct alignas(1) _IO_STACK_LOCATION {
+struct _IO_STACK_LOCATION {
     UCHAR MajorFunction;
     UCHAR MinorFunction;
     UCHAR Flags;
@@ -182,7 +182,7 @@ struct alignas(1) _IO_STACK_LOCATION {
 typedef struct _IO_STACK_LOCATION IO_STACK_LOCATION;
 typedef struct _IO_STACK_LOCATION* PIO_STACK_LOCATION;
 
-struct alignas(1) _DEVICE_OBJECT {
+struct _DEVICE_OBJECT {
     PVOID Header[3];
     PVOID DeviceExtension;
     ULONG DeviceType;
@@ -194,7 +194,7 @@ typedef struct _DEVICE_OBJECT DEVICE_OBJECT;
 typedef struct _DEVICE_OBJECT* PDEVICE_OBJECT;
 typedef struct _DEVICE_OBJECT* PDEVICE_OBJECT_TYPED;
 
-struct alignas(1) _DRIVER_OBJECT {
+struct _DRIVER_OBJECT {
     USHORT Type;
     USHORT Size;
     PVOID DeviceObject;

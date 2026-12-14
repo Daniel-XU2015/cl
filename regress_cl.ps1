@@ -145,6 +145,12 @@ if (Test-Path cl_dbgprint.sys) {
     Ok "DbgPrint imported from ntoskrnl" (($i -match "ntoskrnl.exe") -and ($i -match "DbgPrint"))
 }
 
+# --- real C ABI layout for WDK structures ---
+Remove-Item cl_real_abi.exe -ErrorAction SilentlyContinue
+$o = Run @("/nologo", "/std:c++17", "/EHsc", "samples/probe/p_real_abi.cpp", "/Fe:cl_real_abi.exe")
+Ok "real C ABI WDK struct compiles" ((Test-Path cl_real_abi.exe) -and $o -match "linked")
+if (Test-Path cl_real_abi.exe) { & .\cl_real_abi.exe; Ok "real C ABI WDK struct layout" ($LASTEXITCODE -eq 0) }
+
 # --- driver safety: reject kernel images that use user-mode imports ---
 Remove-Item cl_bad_kernel.sys, cl_bad_import.sys -ErrorAction SilentlyContinue
 $o = Run @("/nologo", "/sys", "/wdm", "samples/probe/p_bad_kernel_import.c", "/Fe:cl_bad_kernel.sys")
