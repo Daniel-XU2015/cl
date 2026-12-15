@@ -179,6 +179,26 @@ Then open `http://127.0.0.1:8765`. The IDE server is written in C
 mode selector, Build, Build & Run, and a driver compliance check through
 `toolchain/msvc-compat/cl.exe`. It listens only on `127.0.0.1`.
 
+### Desktop IDE (devenv)
+
+```bat
+tools\start_devenv.bat
+```
+
+`tools/devenv.exe` is a pure Win32/C++ offline desktop IDE with a
+Visual Studio-style layout: menu bar, toolbar, Solution Explorer tree,
+document tabs, code editor, Output pane, and status bar. It supports:
+
+- New Project / New Source / Open / Save / Save As / Close
+- `.myclproj` projects with `.exe` and `.sys` modes
+- Build (F7), Clean, Run (F5), Check Driver
+- Ctrl+N / Ctrl+O / Ctrl+S accelerators
+- Build output and tool exit codes in the Output pane
+- Offline operation through `toolchain/msvc-compat/cl.exe`
+
+This is a lightweight Visual Studio-style shell, not Visual Studio itself.
+The project format and editor are mycl-specific.
+
 ### Self-hosting
 
 ```bat
@@ -198,6 +218,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | `cl` alias regression | 78 / 78 |
 | Concrete project acceptance | 7 / 7 |
 | Local IDE build/run API | pass |
+| Desktop devenv selftest | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -238,7 +259,9 @@ See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
 | `tools/toolchain_stub.cpp` | Source for mycl DLL compatibility stubs |
 | `tools/mycl_ide.c` | C local IDE HTTP server |
 | `tools/ide_site/` | IDE website files |
-| `tools/start_ide.bat` | IDE launcher |
+| `tools/start_ide.bat` | Web IDE launcher |
+| `tools/devenv.cpp` | Desktop IDE source |
+| `tools/start_devenv.bat` | Desktop IDE launcher |
 | `toolchain/msvc-compat/` | Generated tool-name compatibility surface |
 | `AUDIT_GAPS.md` | Capability audit and known limitations |
 
@@ -415,6 +438,26 @@ tools\start_ide.bat
 模式选择、Build、Build & Run 和驱动合规检查；构建通过
 `toolchain/msvc-compat/cl.exe` 完成，服务只监听本机。
 
+### 桌面 IDE（devenv）
+
+```bat
+tools\start_devenv.bat
+```
+
+`tools/devenv.exe` 是纯 Win32/C++ 的离线桌面 IDE，采用 Visual Studio 风格布局：
+菜单栏、工具栏、解决方案资源管理器树、文档标签、代码编辑区、输出窗格和状态栏。
+支持：
+
+- 新建项目 / 新建源文件 / 打开 / 保存 / 另存为 / 关闭
+- `.myclproj` 项目，`.exe` 与 `.sys` 两种模式
+- Build（F7）、Clean、Run（F5）、Check Driver
+- Ctrl+N / Ctrl+O / Ctrl+S 快捷键
+- 输出窗格显示构建结果与退出码
+- 通过 `toolchain/msvc-compat/cl.exe` 离线工作
+
+这是轻量级 Visual Studio 风格外壳，不是 Visual Studio 本身；项目格式和编辑器
+都是 mycl 自有实现。
+
 ### 自举
 
 ```bat
@@ -433,6 +476,7 @@ mycl.exe -make -f Makefile.self self
 | `cl` 参数回归 | 78 / 78 |
 | 具体工程验收 | 7 / 7 |
 | 本地 IDE 构建/运行 API | 通过 |
+| 桌面 devenv 自检 | 通过 |
 | 自举 | 通过 |
 
 ```powershell
@@ -468,7 +512,9 @@ placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.m
 | `tools/toolchain_stub.cpp` | mycl DLL 兼容桩源码 |
 | `tools/mycl_ide.c` | C 本地 IDE HTTP 服务 |
 | `tools/ide_site/` | IDE 网站文件 |
-| `tools/start_ide.bat` | IDE 启动脚本 |
+| `tools/start_ide.bat` | Web IDE 启动脚本 |
+| `tools/devenv.cpp` | 桌面 IDE 源码 |
+| `tools/start_devenv.bat` | 桌面 IDE 启动脚本 |
 | `toolchain/msvc-compat/` | 生成的工具名兼容目录 |
 | `AUDIT_GAPS.md` | 能力审计与已知限制 |
 

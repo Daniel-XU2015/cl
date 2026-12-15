@@ -144,6 +144,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - cl 回归 78/78；IDE HTTP API 构建与运行均通过。
 - 不分发微软私有头文件；全头文件路径依赖本机安装的 MSVC/WDK。
 
+## 桌面 devenv IDE
+- `tools/devenv.cpp` 为纯 Win32/C++ 桌面 IDE，无 Qt/WPF 依赖。
+- Visual Studio 风格：菜单、工具栏、Solution Explorer、标签页、编辑区、Output、状态栏。
+- 支持 .myclproj、exe/sys 模式、Build/Clean/Run/Check、快捷键与输出捕获。
+- `tools/start_devenv.bat` 启动；`devenv.exe --selftest` 验证项目解析与命令生成。
+- 这是轻量 VS 风格外壳，不是 Visual Studio 本体。
+
 ## 复现
 ```powershell
 cd mycl

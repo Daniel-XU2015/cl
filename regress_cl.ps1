@@ -185,6 +185,11 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     & (Join-Path $tc "bscmake.exe") /o:tc.bsc tc.sbr > $null 2>&1
     Ok "toolchain rc/mt/ml/midl/bscmake artifacts" ((Test-Path tc.res) -and (Test-Path tc_mt.res) -and (Test-Path tc_ml.obj) -and (Test-Path tc.h) -and (Test-Path tc.bsc))
     Ok "C IDE and website present" ((Test-Path (Join-Path $PWD "tools\mycl_ide.c")) -and (Test-Path (Join-Path $PWD "tools\ide_site\index.html")) -and (Test-Path (Join-Path $PWD "tools\ide_site\style.css")) -and (Test-Path (Join-Path $PWD "tools\ide_site\app.js")))
+    Ok "desktop devenv sources present" ((Test-Path (Join-Path $PWD "tools\devenv.cpp")) -and (Test-Path (Join-Path $PWD "tools\start_devenv.bat")))
+    if (Test-Path (Join-Path $PWD "tools\devenv.exe")) {
+        & (Join-Path $PWD "tools\devenv.exe") --selftest > $null 2>&1
+        Ok "desktop devenv selftest" ($LASTEXITCODE -eq 0)
+    }
 
     Set-Content -Path tc_a.cpp -Value "int tc_add(int a, int b) { return a + b; }" -Encoding ascii
     Set-Content -Path tc_b.cpp -Value "int tc_add(int a, int b); int main() { return tc_add(40, 2); }" -Encoding ascii
