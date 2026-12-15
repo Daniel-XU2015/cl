@@ -23,6 +23,12 @@ foreach ($name in $driverTools) {
     Copy-Item (Join-Path $repo "mycl.exe") (Join-Path $OutDir $name) -Force
 }
 
+Write-Host "== build C IDE =="
+$ideSrc = Join-Path $repo "tools\mycl_ide.c"
+$ideExe = Join-Path $repo "tools\mycl_ide.exe"
+& $msvc /nologo /std:c11 /utf-8 /O2 /W4 /D_CRT_SECURE_NO_WARNINGS /Fe:$ideExe $ideSrc /link ws2_32.lib
+if ($LASTEXITCODE -ne 0) { throw "C IDE build failed" }
+
 $dllTools = @('c1.dll','c1xx.dll','c2.dll','mspdb140.dll','mspdbcore.dll','mspdbcmf.dll')
 foreach ($name in $dllTools) {
     $stubSrc = Join-Path $OutDir ($name + ".stub.cpp")

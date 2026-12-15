@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mycl IDE</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">mycl IDE <span>C server</span></div>
+  <button id="build">Build</button>
+  <button id="buildrun" class="secondary">Build &amp; Run</button>
+  <button id="check" class="secondary">Check .sys</button>
+</header>
+<main>
+  <textarea id="src" spellcheck="false">#include &lt;ntddk.h&gt;
+
+NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) {
+    (void)DriverObject;
+    (void)RegistryPath;
+    DbgPrint("Hello from mycl IDE");
+    return STATUS_SUCCESS;
+}
+</textarea>
+  <aside>
+    <div class="toolbar">
+      <select id="mode">
+        <option value="sys">Kernel driver (.sys)</option>
+        <option value="exe">Console app (.exe)</option>
+      </select>
+    </div>
+    <pre id="out">Ready.</pre>
+    <footer id="status">toolchain: toolchain/msvc-compat/cl.exe</footer>
+  </aside>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

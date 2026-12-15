@@ -173,9 +173,11 @@ redistribution or reimplementation of Microsoft's proprietary toolchain.
 tools\start_ide.bat
 ```
 
-Then open `http://127.0.0.1:8765`. The IDE has an editor, a `.exe`/`.sys`
-mode selector, Build, Build & Run, and a driver compliance check. It builds
-through `toolchain/msvc-compat/cl.exe` and is local-only.
+Then open `http://127.0.0.1:8765`. The IDE server is written in C
+(`tools/mycl_ide.c`) and serves the website files from `tools/ide_site`
+(`index.html`, `style.css`, `app.js`). It provides an editor, a `.exe`/`.sys`
+mode selector, Build, Build & Run, and a driver compliance check through
+`toolchain/msvc-compat/cl.exe`. It listens only on `127.0.0.1`.
 
 ### Self-hosting
 
@@ -234,7 +236,8 @@ See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
 | `Makefile.self`, `build.bat` | Host bootstrap and self-hosting build |
 | `tools/build_toolchain.ps1` | Build the MSVC/WDK compatibility tool directory |
 | `tools/toolchain_stub.cpp` | Source for mycl DLL compatibility stubs |
-| `tools/ide.py` | Local IDE HTTP server |
+| `tools/mycl_ide.c` | C local IDE HTTP server |
+| `tools/ide_site/` | IDE website files |
 | `tools/start_ide.bat` | IDE launcher |
 | `toolchain/msvc-compat/` | Generated tool-name compatibility surface |
 | `AUDIT_GAPS.md` | Capability audit and known limitations |
@@ -406,8 +409,10 @@ toolchain\msvc-compat\cl.exe -msvc-full /nologo /c full.cpp /Fo:full.obj
 tools\start_ide.bat
 ```
 
-然后打开 `http://127.0.0.1:8765`。IDE 提供编辑器、`.exe`/`.sys` 模式选择、
-Build、Build & Run 和驱动合规检查；构建通过
+然后打开 `http://127.0.0.1:8765`。IDE 服务端由 C 编写
+（`tools/mycl_ide.c`），网站文件位于 `tools/ide_site`
+（`index.html`、`style.css`、`app.js`）。它提供编辑器、`.exe`/`.sys`
+模式选择、Build、Build & Run 和驱动合规检查；构建通过
 `toolchain/msvc-compat/cl.exe` 完成，服务只监听本机。
 
 ### 自举
@@ -461,7 +466,8 @@ placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.m
 | `Makefile.self`、`build.bat` | 宿主自举与自用构建 |
 | `tools/build_toolchain.ps1` | 构建 MSVC/WDK 工具名兼容层 |
 | `tools/toolchain_stub.cpp` | mycl DLL 兼容桩源码 |
-| `tools/ide.py` | 本地 IDE HTTP 服务 |
+| `tools/mycl_ide.c` | C 本地 IDE HTTP 服务 |
+| `tools/ide_site/` | IDE 网站文件 |
 | `tools/start_ide.bat` | IDE 启动脚本 |
 | `toolchain/msvc-compat/` | 生成的工具名兼容目录 |
 | `AUDIT_GAPS.md` | 能力审计与已知限制 |
