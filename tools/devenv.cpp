@@ -24,6 +24,7 @@ struct Project {
     std::string dir;
     std::string name;
     std::string output;
+    std::string kind = "exe";
     bool driver = false;
     std::vector<std::string> sources;
 };
@@ -62,6 +63,11 @@ static const int ID_GIT_STATUS = 140;
 static const int ID_GIT_COMMIT = 141;
 static const int ID_GIT_PUSH = 142;
 static const int ID_COMPLETE = 150;
+static const int ID_TPL_LIST = 910;
+static const int ID_TPL_NAME = 911;
+static const int ID_TPL_OK = 912;
+static const int ID_TPL_CANCEL = 913;
+static const int ID_TPL_DESC = 914;
 static const int ID_INPUT_OK = 900;
 static const int ID_INPUT_CANCEL = 901;
 static const int ID_AI_PROMPT = 20;
@@ -83,6 +89,13 @@ static HWND g_aiLabel = nullptr;
 static HWND g_inputWindow = nullptr;
 static HWND g_inputEdit = nullptr;
 static bool g_inputDone = false;
+static HWND g_templateWindow = nullptr;
+static HWND g_templateList = nullptr;
+static HWND g_templateNameEdit = nullptr;
+static HWND g_templateDesc = nullptr;
+static int g_templateIndex = 0;
+static bool g_templateDone = false;
+static std::string g_templateName;
 static std::string g_inputResult;
 static HMODULE g_richEd = nullptr;
 static HWND g_acList = nullptr;
@@ -206,6 +219,7 @@ static void detectRoot() {
 static bool parseProjectContent(const std::string& text, Project& p, bool resolve) {
     p.sources.clear();
     p.driver = false;
+    p.kind = "exe";
     size_t pos = 0;
     while (pos < text.size()) {
         size_t eol = text.find('\n', pos);
@@ -218,7 +232,10 @@ static bool parseProjectContent(const std::string& text, Project& p, bool resolv
         std::string key = lower(trim(line.substr(0, eq)));
         std::string value = trim(line.substr(eq + 1));
         if (key == "name") p.name = value;
-        else if (key == "type") p.driver = lower(value) == "sys" || lower(value) == "driver";
+        else if (key == "type") {
+            p.kind = lower(value);
+            p.driver = p.kind == "sys" || p.kind == "driver";
+        }
         else if (key == "output") p.output = resolve && !value.empty() && value[1] != ':' ? joinPath(p.dir, value) : value;
         else if (key == "source") {
             std::string src = resolve && !value.empty() && value[1] != ':' ? joinPath(p.dir, value) : value;
@@ -230,7 +247,8 @@ static bool parseProjectContent(const std::string& text, Project& p, bool resolv
         std::string stem = p.name;
         size_t dot = stem.find_last_of('.');
         if (dot != std::string::npos) stem = stem.substr(0, dot);
-        p.output = joinPath(p.dir, stem + (p.driver ? ".sys" : ".exe"));
+        std::string ext = p.kind == "dll" ? ".dll" : (p.kind == "lib" ? ".lib" : (p.driver ? ".sys" : ".exe"));
+        p.output = joinPath(p.dir, stem + ext);
     }
     return true;
 }
@@ -238,7 +256,7 @@ static bool parseProjectContent(const std::string& text, Project& p, bool resolv
 static std::string projectContent(const Project& p) {
     std::string s = "[myclproj]\n";
     s += "name=" + p.name + "\n";
-    s += "type=" + std::string(p.driver ? "sys" : "exe") + "\n";
+    s += "type=" + (p.kind.empty() ? std::string(p.driver ? "sys" : "exe") : p.kind) + "\n";
     s += "output=" + relativePath(p.dir, p.output) + "\n";
     for (const auto& src : p.sources)
         s += "source=" + relativePath(p.dir, src) + "\n";
@@ -565,12 +583,41 @@ static std::string gitCommand(const std::string& subcommand) {
     return "git -C " + quoteArg(g_repo.empty() ? std::string(".") : g_repo) + " " + subcommand;
 }
 
+static std::string projectKind(const Project& p) {
+    if (!p.kind.empty()) return p.kind;
+    return p.driver ? "sys" : "exe";
+}
+
+static std::string objectPathFor(const Project& p, const std::string& source) {
+    std::string name = baseName(source);
+    size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos) name = name.substr(0, dot);
+    return joinPath(p.dir, name + ".obj");
+}
+
+static std::string compileObjectCommand(const Project& p, const std::string& source,
+                                        const std::string& cl) {
+    return quoteArg(cl) + " /nologo /std:c++17 /EHsc /O2 /c " +
+           quoteArg(source) + " /Fo:" + quoteArg(objectPathFor(p, source));
+}
+
+static std::string libraryCommand(const Project& p) {
+    std::string lib = joinPath(g_repo, "toolchain\\msvc-compat\\lib.exe");
+    std::string cmd = quoteArg(lib) + " /OUT:" + quoteArg(p.output);
+    for (const auto& src : p.sources) cmd += " " + quoteArg(objectPathFor(p, src));
+    return cmd;
+}
+
 static std::string buildCommand(const Project& p, const std::string& cl) {
+    std::string kind = projectKind(p);
     std::string cmd = quoteArg(cl) + " /nologo ";
-    if (p.driver) cmd += "/kernel /wdm /gs /seh ";
+    if (kind == "sys") cmd += "/kernel /wdm /gs /seh ";
+    else if (kind == "dll") cmd += "/std:c++17 /EHsc /O2 /LD ";
+    else if (kind == "lib") cmd += "/std:c++17 /EHsc /O2 /c ";
     else cmd += "/std:c++17 /EHsc /O2 ";
     for (const auto& src : p.sources) cmd += quoteArg(src) + " ";
-    if (p.driver) cmd += "/link /subsystem:native /out:" + quoteArg(p.output);
+    if (kind == "sys") cmd += "/link /subsystem:native /out:" + quoteArg(p.output);
+    else if (kind == "lib") cmd += "/Fo:" + quoteArg(objectPathFor(p, p.sources.empty() ? std::string() : p.sources[0]));
     else cmd += "/Fe:" + quoteArg(p.output);
     return cmd;
 }
@@ -797,10 +844,110 @@ static void loadProject(const std::string& path) {
     if (!g_project.sources.empty()) openFile(g_project.sources[0]);
 }
 
+struct ProjectTemplate {
+    const char* name;
+    const char* description;
+    const char* kind;
+    const char* sourceName;
+    const char* source;
+};
+
+static const ProjectTemplate kTemplates[] = {
+    { "Console Application", "Console .exe with a C++ main function",
+      "exe", "main.cpp",
+      "#include <cstdio>\n\nint main() {\n    std::printf(\"Hello from mycl devenv\\n\");\n    return 0;\n}\n" },
+    { "Empty Project", "Minimal console .exe with an empty main function",
+      "exe", "main.cpp",
+      "int main() {\n    return 0;\n}\n" },
+    { "WDM Driver", "Kernel-mode .sys using DriverEntry and DbgPrint",
+      "sys", "driver.c",
+      "#include <ntddk.h>\n\n"
+      "NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) {\n"
+      "    UNREFERENCED_PARAMETER(DriverObject);\n"
+      "    UNREFERENCED_PARAMETER(RegistryPath);\n"
+      "    DbgPrint(\"Hello from mycl WDM template\\n\");\n"
+      "    return STATUS_SUCCESS;\n"
+      "}\n" },
+    { "KMDF Driver", "Kernel-mode .sys using WdfDriverCreate",
+      "sys", "driver.c",
+      "#include <ntddk.h>\n#include <wdf.h>\n\n"
+      "EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;\n\n"
+      "NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) {\n"
+      "    WDF_DRIVER_CONFIG config;\n"
+      "    WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);\n"
+      "    return WdfDriverCreate(DriverObject, RegistryPath,\n"
+      "                           WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);\n"
+      "}\n\n"
+      "NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit) {\n"
+      "    UNREFERENCED_PARAMETER(Driver);\n"
+      "    UNREFERENCED_PARAMETER(DeviceInit);\n"
+      "    return STATUS_SUCCESS;\n"
+      "}\n" },
+    { "Windows DLL", "Shared library .dll with DllMain",
+      "dll", "dllmain.cpp",
+      "int DllMain(void* module, unsigned long reason, void* reserved) {\n"
+      "    (void)module;\n    (void)reserved;\n"
+      "    return reason != 0;\n"
+      "}\n" },
+    { "Static Library", "Static .lib with a sample function",
+      "lib", "lib.cpp",
+      "int mycl_template_add(int a, int b) {\n    return a + b;\n}\n" }
+};
+
+static size_t templateCount() {
+    return sizeof(kTemplates) / sizeof(kTemplates[0]);
+}
+
+static const ProjectTemplate& templateAt(size_t index) {
+    if (index >= templateCount()) index = 0;
+    return kTemplates[index];
+}
+
+static std::string templateOutputName(const std::string& stem, const std::string& kind) {
+    if (kind == "sys") return stem + ".sys";
+    if (kind == "dll") return stem + ".dll";
+    if (kind == "lib") return stem + ".lib";
+    return stem + ".exe";
+}
+
+static bool createProjectFromTemplate(const std::string& path,
+                                      const std::string& stem, size_t index) {
+    const ProjectTemplate& tpl = templateAt(index);
+    std::string dir = pathDir(path);
+    std::string source = joinPath(dir, stem + "." + std::string(baseName(tpl.sourceName)).substr(std::string(baseName(tpl.sourceName)).find_last_of('.') + 1));
+    std::string srcName = tpl.sourceName;
+    size_t dot = srcName.find_last_of('.');
+    std::string ext = dot == std::string::npos ? "cpp" : srcName.substr(dot + 1);
+    source = joinPath(dir, stem + "." + ext);
+    if (!writeAll(source, tpl.source)) {
+        MessageBoxA(g_hwnd, "Cannot write template source", source.c_str(), MB_ICONERROR);
+        return false;
+    }
+    Project p;
+    p.file = path;
+    p.dir = dir;
+    p.name = stem;
+    p.kind = tpl.kind;
+    p.driver = std::string(tpl.kind) == "sys";
+    p.output = joinPath(dir, templateOutputName(stem, p.kind));
+    p.sources.push_back(source);
+    if (!writeAll(path, projectContent(p))) {
+        MessageBoxA(g_hwnd, "Cannot write project file", path.c_str(), MB_ICONERROR);
+        return false;
+    }
+    g_project = p;
+    refreshTree();
+    openFile(source);
+    appendOutput("Created " + std::string(tpl.name) + " project: " + path + "\n");
+    setStatus("Created " + std::string(tpl.name) + " project " + stem);
+    return true;
+}
+
 static std::string chooseFile(bool save, const char* title, const char* filter,
-                              const char* defExt) {
+                              const char* defExt, const char* initial = nullptr) {
     char file[MAX_PATH];
     file[0] = 0;
+    if (initial) _snprintf_s(file, MAX_PATH, _TRUNCATE, "%s", initial);
     OPENFILENAMEA ofn;
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn;
@@ -815,35 +962,145 @@ static std::string chooseFile(bool save, const char* title, const char* filter,
     return std::string();
 }
 
+static LRESULT CALLBACK TemplateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+static int chooseTemplate(std::string& name) {
+    WNDCLASSEXA wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = TemplateWndProc;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)GetStockObject(DKGRAY_BRUSH);
+    wc.lpszClassName = "MyclTemplateBox";
+    RegisterClassExA(&wc);
+    RECT pr;
+    GetWindowRect(g_hwnd, &pr);
+    int x = pr.left + (pr.right - pr.left - 560) / 2;
+    int y = pr.top + (pr.bottom - pr.top - 360) / 2;
+    g_templateIndex = 0;
+    g_templateDone = false;
+    g_templateIndex = 0;
+    g_templateName = "MyProject";
+    HWND w = CreateWindowExA(WS_EX_DLGMODALFRAME, "MyclTemplateBox",
+        "New Project - mycl templates",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+        x, y, 560, 360, g_hwnd, nullptr, GetModuleHandleA(nullptr), nullptr);
+    if (!w) return -1;
+    g_templateWindow = w;
+    ShowWindow(w, SW_SHOW);
+    MSG msg;
+    while (!g_templateDone && GetMessageA(&msg, nullptr, 0, 0)) {
+        if (msg.hwnd == w || IsChild(w, msg.hwnd)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+    }
+    DestroyWindow(w);
+    g_templateWindow = nullptr;
+    name = g_templateName;
+    return g_templateIndex;
+}
+
+static LRESULT CALLBACK TemplateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE:
+        CreateWindowExA(0, "STATIC", "Select a project template:",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 10, 360, 22,
+            hwnd, nullptr, nullptr, nullptr);
+        g_templateList = CreateWindowExA(0, "LISTBOX", "",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS,
+            12, 38, 360, 250, hwnd, (HMENU)(INT_PTR)ID_TPL_LIST, nullptr, nullptr);
+        SendMessageA(g_templateList, WM_SETFONT, (WPARAM)g_font, TRUE);
+        for (size_t i = 0; i < templateCount(); ++i)
+            SendMessageA(g_templateList, LB_ADDSTRING, 0, (LPARAM)kTemplates[i].name);
+        SendMessageA(g_templateList, LB_SETCURSEL, 0, 0);
+        CreateWindowExA(0, "STATIC", "Project name:",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 384, 38, 160, 22,
+            hwnd, nullptr, nullptr, nullptr);
+        g_templateNameEdit = CreateWindowExA(0, "EDIT", "MyProject",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            384, 64, 160, 26, hwnd, (HMENU)(INT_PTR)ID_TPL_NAME, nullptr, nullptr);
+        SendMessageA(g_templateNameEdit, WM_SETFONT, (WPARAM)g_font, TRUE);
+        CreateWindowExA(0, "STATIC", "Description",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 384, 104, 160, 22,
+            hwnd, nullptr, nullptr, nullptr);
+        {
+            g_templateDesc = CreateWindowExA(0, "STATIC", kTemplates[0].description,
+                WS_CHILD | WS_VISIBLE | SS_LEFT, 384, 128, 160, 100,
+                hwnd, (HMENU)(INT_PTR)ID_TPL_DESC, nullptr, nullptr);
+            SendMessageA(g_templateDesc, WM_SETFONT, (WPARAM)g_font, TRUE);
+        }
+        CreateWindowExA(0, "BUTTON", "Create", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            386, 282, 76, 28, hwnd, (HMENU)(INT_PTR)ID_TPL_OK, nullptr, nullptr);
+        CreateWindowExA(0, "BUTTON", "Cancel", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            468, 282, 76, 28, hwnd, (HMENU)(INT_PTR)ID_TPL_CANCEL, nullptr, nullptr);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wParam) == ID_TPL_LIST && HIWORD(wParam) == LBN_SELCHANGE) {
+            g_templateIndex = (int)SendMessageA(g_templateList, LB_GETCURSEL, 0, 0);
+            if (g_templateIndex >= 0 && (size_t)g_templateIndex < templateCount() && g_templateDesc)
+                SetWindowTextA(g_templateDesc, kTemplates[g_templateIndex].description);
+            return 0;
+        }
+        if (LOWORD(wParam) == ID_TPL_OK) {
+            g_templateIndex = (int)SendMessageA(g_templateList, LB_GETCURSEL, 0, 0);
+            g_templateName = editText(g_templateNameEdit);
+            g_templateDone = true;
+            return 0;
+        }
+        if (LOWORD(wParam) == ID_TPL_CANCEL) { g_templateIndex = -1; g_templateDone = true; return 0; }
+        return 0;
+    case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)wParam, RGB(212, 212, 212));
+        SetBkColor((HDC)wParam, RGB(30, 30, 30));
+        return (LRESULT)g_editBg;
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lParam;
+        if (di->CtlType == ODT_BUTTON) {
+            FillRect(di->hDC, &di->rcItem, g_panelBg);
+            SetTextColor(di->hDC, RGB(212, 212, 212));
+            SetBkMode(di->hDC, TRANSPARENT);
+            char text[80];
+            GetWindowTextA(di->hwndItem, text, sizeof text);
+            DrawTextA(di->hDC, text, -1, &di->rcItem,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    case WM_ERASEBKGND: {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect((HDC)wParam, &rc, g_panelBg);
+        return 1;
+    }
+    case WM_CLOSE:
+        g_templateIndex = -1;
+        g_templateDone = true;
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
 static void newProject() {
-    std::string path = chooseFile(true, "New mycl project",
-        "mycl project (*.myclproj)\0*.myclproj\0All files (*.*)\0*.*\0\0", "myclproj");
+    std::string name;
+    int index = chooseTemplate(name);
+    if (index < 0) return;
+    if (name.empty()) name = "MyProject";
+    std::string saveName = name + ".myclproj";
+    char initial[MAX_PATH];
+    _snprintf_s(initial, MAX_PATH, _TRUNCATE, "%s", saveName.c_str());
+    std::string path = chooseFile(true, "Create mycl project",
+        "mycl project (*.myclproj)\0*.myclproj\0All files (*.*)\0*.*\0\0", "myclproj", initial);
     if (path.empty()) return;
     if (!endsWith(path, ".myclproj")) path += ".myclproj";
-    std::string dir = pathDir(path);
     std::string stem = baseName(path);
     size_t dot = stem.find_last_of('.');
     if (dot != std::string::npos) stem = stem.substr(0, dot);
-    std::string source = joinPath(dir, stem + ".cpp");
-    std::string code =
-        "#include <cstdio>\n\n"
-        "int main() {\n"
-        "    std::printf(\"Hello from mycl devenv\\n\");\n"
-        "    return 0;\n"
-        "}\n";
-    if (!fileExists(source)) writeAll(source, code);
-    Project p;
-    p.file = path;
-    p.dir = dir;
-    p.name = stem;
-    p.driver = false;
-    p.output = joinPath(dir, stem + ".exe");
-    p.sources.push_back(source);
-    writeAll(path, projectContent(p));
-    g_project = p;
-    refreshTree();
-    openFile(source);
-    setStatus("Created project " + p.name);
+    createProjectFromTemplate(path, stem, (size_t)index);
 }
 
 static void newSource() {
@@ -914,11 +1171,28 @@ static void buildCommand(bool clean) {
         return;
     }
     saveProject();
-    std::string cmd = buildCommand(g_project, g_cl);
-    appendOutput("> " + cmd + "\n");
     std::string out;
-    int rc = runProcessCapture(cmd, out);
-    appendOutput(out);
+    int rc = 0;
+    if (projectKind(g_project) == "lib") {
+        for (const auto& src : g_project.sources) {
+            std::string cmd = compileObjectCommand(g_project, src, g_cl);
+            appendOutput("> " + cmd + "\n");
+            rc = runProcessCapture(cmd, out);
+            appendOutput(out);
+            if (rc != 0) break;
+        }
+        if (rc == 0) {
+            std::string cmd = libraryCommand(g_project);
+            appendOutput("> " + cmd + "\n");
+            rc = runProcessCapture(cmd, out);
+            appendOutput(out);
+        }
+    } else {
+        std::string cmd = buildCommand(g_project, g_cl);
+        appendOutput("> " + cmd + "\n");
+        rc = runProcessCapture(cmd, out);
+        appendOutput(out);
+    }
     char msg[256];
     _snprintf_s(msg, sizeof msg, _TRUNCATE, "Build exit=%d", rc);
     setStatus(msg);
@@ -1546,6 +1820,20 @@ static int selfTest() {
     if (!hasStatic || !hasString) return 9;
     char open = 0, close = 0;
     if (!autoPair('(', open, close) || open != '(' || close != ')') return 10;
+    if (templateCount() < 6) return 11;
+    Project console;
+    console.dir = "C:////demo";
+    console.file = "C:////demo////demo.myclproj";
+    console.name = "demo";
+    console.kind = "dll";
+    console.output = "C:////demo////demo.dll";
+    if (projectContent(console).find("type=dll") == std::string::npos) return 12;
+    Project lib;
+    lib.dir = "C:////demo";
+    lib.kind = "lib";
+    lib.output = "C:////demo////demo.lib";
+    lib.sources.push_back("C:////demo////demo.cpp");
+    if (libraryCommand(lib).find("lib.exe") == std::string::npos) return 13;
     std::printf("mycl devenv selftest OK\n");
     return 0;
 }

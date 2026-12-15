@@ -189,8 +189,10 @@ tools\start_devenv.bat
 Visual Studio-style layout: menu bar, toolbar, Solution Explorer tree,
 document tabs, code editor, Output pane, and status bar. It supports:
 
+- Project template wizard: Console Application, Empty Project, WDM Driver,
+  KMDF Driver, Windows DLL and Static Library
 - New Project / New Source / Open / Save / Save As / Close
-- `.myclproj` projects with `.exe` and `.sys` modes
+- `.myclproj` projects with `.exe`, `.sys`, `.dll` and `.lib` modes
 - Build (F7), Clean, Run (F5), Check Driver
 - Ctrl+N / Ctrl+O / Ctrl+S accelerators
 - Syntax-highlighted RichEdit editor for C/C++ keywords, types, comments,
@@ -233,6 +235,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop devenv selftest | pass |
 | Desktop IDE highlight/dark/AI/Git checks | pass |
 | Desktop IDE code completion | pass |
+| Desktop IDE project templates | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -462,8 +465,9 @@ tools\start_devenv.bat
 菜单栏、工具栏、解决方案资源管理器树、文档标签、代码编辑区、输出窗格和状态栏。
 支持：
 
+- 项目模板向导：控制台程序、空项目、WDM 驱动、KMDF 驱动、Windows DLL、静态库
 - 新建项目 / 新建源文件 / 打开 / 保存 / 另存为 / 关闭
-- `.myclproj` 项目，`.exe` 与 `.sys` 两种模式
+- `.myclproj` 项目，支持 `.exe`、`.sys`、`.dll`、`.lib`
 - Build（F7）、Clean、Run（F5）、Check Driver
 - Ctrl+N / Ctrl+O / Ctrl+S 快捷键
 - C/C++ RichEdit 语法高亮：关键字、类型、注释、字符串、预处理行
@@ -500,6 +504,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 devenv 自检 | 通过 |
 | 桌面 IDE 高亮/深色/AI/Git 检查 | 通过 |
 | 桌面 IDE 代码补全 | 通过 |
+| 桌面 IDE 项目模板 | 通过 |
 | 自举 | 通过 |
 
 ```powershell

@@ -165,6 +165,12 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 自动补齐成对括号、方括号、花括号、双引号和单引号；已有闭合符号时跳过。
 - 补全列表为深色自绘风格列表。
 
+## devenv 项目模板
+- New Project 打开模板向导，包含 Console/Empty/WDM/KMDF/DLL/Static Library 六种模板。
+- 模板生成 .myclproj 与对应源码；项目类型支持 exe/sys/dll/lib。
+- 静态库模板使用多步构建：先逐个 /c 生成 .obj，再调用 lib.exe /OUT。
+- 模板向导为深色 UI，可选择项目名并查看模板说明。
+
 ## 复现
 ```powershell
 cd mycl
