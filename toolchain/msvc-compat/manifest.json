@@ -4,7 +4,13 @@
                         "link",
                         "lib",
                         "dumpbin",
-                        "editbin"
+                        "editbin",
+                        "rc",
+                        "mt",
+                        "ml",
+                        "ml64",
+                        "midl",
+                        "bscmake"
                     ],
     "name":  "mycl MSVC/WDK/KMDF compatibility toolchain",
     "dll_stubs":  [
@@ -15,14 +21,22 @@
                       "mspdbcore.dll",
                       "mspdbcmf.dll"
                   ],
-    "wdk_headers":  "mycl_wdk_shim.h (supported C/C++ subset only)",
-    "note":  "Driver tools are copies of mycl.exe selected by argv[0]. DLLs are mycl compatibility stubs, not Microsoft components.",
+    "wdk_headers":  "mycl_wdk_shim.h plus installed Windows Kits via -msvc-full / -wdm-check",
+    "note":  "Driver tools are mycl backend drivers selected by argv[0]. -msvc-full delegates to installed MSVC/WDK tools. DLLs are mycl compatibility stubs, not Microsoft components.",
+    "msvc_full_bridge":  [
+                             "cl",
+                             "link",
+                             "lib",
+                             "dumpbin",
+                             "editbin",
+                             "rc",
+                             "mt",
+                             "ml",
+                             "ml64",
+                             "midl",
+                             "bscmake"
+                         ],
     "stubs":  [
-                  "rc",
-                  "mt",
-                  "ml",
-                  "ml64",
-                  "midl",
-                  "bscmake"
+
               ]
 }

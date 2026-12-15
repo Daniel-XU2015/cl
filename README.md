@@ -133,19 +133,49 @@ toolchain\msvc-compat\lib.exe /OUT:util.lib util.obj
 toolchain\msvc-compat\link.exe /OUT:app.exe main.obj util.lib
 ```
 
-`cl.exe` accepts the normal mycl/MSVC-style options. `link.exe` maps
-`/OUT:` and `/SUBSYSTEM:NATIVE`; other Microsoft linker-only options are
+`cl.exe` accepts the normal mycl/MSVC-style options and dispatches `.rc`,
+`.asm`, `.idl`, `.manifest` and `.sbr` inputs to the matching tool. `link.exe`
+maps `/OUT:` and `/SUBSYSTEM:NATIVE`; other Microsoft linker-only options are
 accepted but ignored. `lib.exe` writes a mycl static archive that `link.exe`
 can expand. `dumpbin.exe` forwards to mycl's PE/COFF/PDB/CodeView inspection,
 and `editbin.exe` maps `/RELEASE` and `/CHECKSUM` to PE checksum update.
 
+The secondary tools are implemented as usable mycl subsets:
+
+```bat
+rc /Fo:app.res app.rc
+mt -manifest app.manifest -out:app.res
+ml64 /c /Fo:code.obj code.asm
+midl /out:. iface.idl
+bscmake /o:project.bsc input.sbr
+```
+
+`-msvc-full` delegates a tool to the installed Microsoft tool and sets
+`INCLUDE`/`LIB`/WDK environment values from `msvc-env.txt`:
+
+```bat
+toolchain\msvc-compat\cl.exe -msvc-full /nologo /c full.cpp /Fo:full.obj
+```
+
+This path uses the real MSVC/WDK/KMDF headers and libraries installed on the
+machine; mycl does not redistribute them. Without `-msvc-full`, the bundled
+C/C++ subset and WDK shim are used.
+
 `c1.dll`, `c1xx.dll`, `c2.dll`, `mspdb140.dll`, `mspdbcore.dll` and
 `mspdbcmf.dll` are mycl compatibility stubs exporting
 `mycl_tool_stub_name`/`mycl_tool_stub_version`; they are not Microsoft
-components. `rc.exe`, `mt.exe`, `ml.exe`, `ml64.exe`, `midl.exe` and
-`bscmake.exe` print an explicit unsupported diagnostic. This is a tool-name
-surface, not a reimplementation of the complete MSVC/WDK/KMDF toolchain or
-their proprietary headers.
+components. This is a compatibility surface plus a host-tool bridge, not a
+redistribution or reimplementation of Microsoft's proprietary toolchain.
+
+### Local IDE
+
+```bat
+tools\start_ide.bat
+```
+
+Then open `http://127.0.0.1:8765`. The IDE has an editor, a `.exe`/`.sys`
+mode selector, Build, Build & Run, and a driver compliance check. It builds
+through `toolchain/msvc-compat/cl.exe` and is local-only.
 
 ### Self-hosting
 
@@ -163,8 +193,9 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 |-------|--------|
 | C++ feature audit (49 probes) | 49 / 49 |
 | Functional regression | 28 / 28 |
-| `cl` alias regression | 76 / 76 |
+| `cl` alias regression | 78 / 78 |
 | Concrete project acceptance | 7 / 7 |
+| Local IDE build/run API | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -203,6 +234,8 @@ See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
 | `Makefile.self`, `build.bat` | Host bootstrap and self-hosting build |
 | `tools/build_toolchain.ps1` | Build the MSVC/WDK compatibility tool directory |
 | `tools/toolchain_stub.cpp` | Source for mycl DLL compatibility stubs |
+| `tools/ide.py` | Local IDE HTTP server |
+| `tools/start_ide.bat` | IDE launcher |
 | `toolchain/msvc-compat/` | Generated tool-name compatibility surface |
 | `AUDIT_GAPS.md` | Capability audit and known limitations |
 
@@ -335,17 +368,47 @@ toolchain\msvc-compat\lib.exe /OUT:util.lib util.obj
 toolchain\msvc-compat\link.exe /OUT:app.exe main.obj util.lib
 ```
 
-`cl.exe` 接受常规 mycl/MSVC 风格参数。`link.exe` 映射 `/OUT:` 与
+`cl.exe` 接受常规 mycl/MSVC 风格参数，并按输入扩展名把 `.rc`、`.asm`、
+`.idl`、`.manifest`、`.sbr` 分发给对应工具。`link.exe` 映射 `/OUT:` 与
 `/SUBSYSTEM:NATIVE`；其它 Microsoft 专用链接参数会被接受但忽略。`lib.exe`
 生成 mycl 静态库，`link.exe` 可以展开并链接其中对象。`dumpbin.exe` 转发到
 mycl 的 PE/COFF/PDB/CodeView 检查；`editbin.exe` 把 `/RELEASE` 与
 `/CHECKSUM` 映射为 PE 校验和更新。
 
+辅助工具均是 mycl 可用子集：
+
+```bat
+rc /Fo:app.res app.rc
+mt -manifest app.manifest -out:app.res
+ml64 /c /Fo:code.obj code.asm
+midl /out:. iface.idl
+bscmake /o:project.bsc input.sbr
+```
+
+`-msvc-full` 会把工具转发给本机安装的 Microsoft 工具，并从 `msvc-env.txt`
+设置 `INCLUDE`/`LIB`/WDK 环境：
+
+```bat
+toolchain\msvc-compat\cl.exe -msvc-full /nologo /c full.cpp /Fo:full.obj
+```
+
+这条路径使用本机真实 MSVC/WDK/KMDF 头文件与库；mycl 不分发这些私有文件。
+不使用 `-msvc-full` 时，走 mycl 内置 C/C++ 子集与 WDK shim。
+
 `c1.dll`、`c1xx.dll`、`c2.dll`、`mspdb140.dll`、`mspdbcore.dll` 和
 `mspdbcmf.dll` 是 mycl 兼容桩，只导出 `mycl_tool_stub_name` 与
-`mycl_tool_stub_version`，不是 Microsoft 组件。`rc.exe`、`mt.exe`、
-`ml.exe`、`ml64.exe`、`midl.exe` 与 `bscmake.exe` 会明确报告未实现。
-这是一套工具名兼容层，不是完整 MSVC/WDK/KMDF 工具链或其私有头文件的重实现。
+`mycl_tool_stub_version`，不是 Microsoft 组件。这是一套工具兼容层加主机工具
+桥接，不是微软私有工具链的分发或重实现。
+
+### 本地 IDE
+
+```bat
+tools\start_ide.bat
+```
+
+然后打开 `http://127.0.0.1:8765`。IDE 提供编辑器、`.exe`/`.sys` 模式选择、
+Build、Build & Run 和驱动合规检查；构建通过
+`toolchain/msvc-compat/cl.exe` 完成，服务只监听本机。
 
 ### 自举
 
@@ -362,8 +425,9 @@ mycl.exe -make -f Makefile.self self
 |--------|------|
 | C++ 特性审计（49 个探针）| 49 / 49 |
 | 功能回归 | 28 / 28 |
-| `cl` 参数回归 | 76 / 76 |
+| `cl` 参数回归 | 78 / 78 |
 | 具体工程验收 | 7 / 7 |
+| 本地 IDE 构建/运行 API | 通过 |
 | 自举 | 通过 |
 
 ```powershell
@@ -397,6 +461,8 @@ placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.m
 | `Makefile.self`、`build.bat` | 宿主自举与自用构建 |
 | `tools/build_toolchain.ps1` | 构建 MSVC/WDK 工具名兼容层 |
 | `tools/toolchain_stub.cpp` | mycl DLL 兼容桩源码 |
+| `tools/ide.py` | 本地 IDE HTTP 服务 |
+| `tools/start_ide.bat` | IDE 启动脚本 |
 | `toolchain/msvc-compat/` | 生成的工具名兼容目录 |
 | `AUDIT_GAPS.md` | 能力审计与已知限制 |
 

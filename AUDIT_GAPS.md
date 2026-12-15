@@ -137,6 +137,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - `rc/mt/ml/ml64/midl/bscmake` 明确报告未实现；不是完整 MSVC/WDK 工具链。
 - 全头文件仍不支持：WDM/NTDDK/NTIFS/KMDF 仅映射到 mycl 子集 shim。
 
+## 工具链调度与本地 IDE
+- `cl.exe` 按输入扩展名分发 `.rc/.asm/.idl/.manifest/.sbr`；rc/mt/ml/ml64/midl/bscmake 均有可用子集。
+- `-msvc-full` 从 `msvc-paths.txt` / `msvc-env.txt` 调用本机真实 MSVC/WDK/KMDF 工具与头文件。
+- `tools/ide.py` 提供本地浏览器 IDE；Build / Build & Run / Check .sys 通过工具链执行。
+- cl 回归 78/78；IDE HTTP API 构建与运行均通过。
+- 不分发微软私有头文件；全头文件路径依赖本机安装的 MSVC/WDK。
+
 ## 复现
 ```powershell
 cd mycl

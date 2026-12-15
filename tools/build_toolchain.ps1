@@ -33,13 +33,47 @@ foreach ($name in $dllTools) {
     Remove-Item $stubSrc -Force
 }
 
+$msvcBin = Split-Path $msvc -Parent
+$hostTools = @('cl.exe','link.exe','lib.exe','rc.exe','mt.exe','ml.exe','ml64.exe',
+               'midl.exe','editbin.exe','dumpbin.exe','bscmake.exe')
+$pathMap = @()
+foreach ($name in $hostTools) {
+    $candidate = Join-Path $msvcBin $name
+    if (Test-Path $candidate) { $pathMap += ($name.Substring(0, $name.Length - 4) + "=" + $candidate) }
+}
+$kitBin = Join-Path $kit "bin\$ver\x64"
+foreach ($name in @('rc.exe','mt.exe','midl.exe')) {
+    $candidate = Join-Path $kitBin $name
+    if (Test-Path $candidate) {
+        $key = $name.Substring(0, $name.Length - 4)
+        $existing = $pathMap | Where-Object { $_.StartsWith($key + "=") }
+        if ($existing) { $pathMap = $pathMap | Where-Object { -not $_.StartsWith($key + "=") } }
+        $pathMap += ($key + "=" + $candidate)
+    }
+}
+Set-Content (Join-Path $OutDir "msvc-paths.txt") -Value $pathMap -Encoding ascii
+
+$msvcInclude = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\include"
+$msvcLib = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\lib\x64"
+$fullInclude = "$msvcInclude;$kit\Include\$ver\ucrt;$kit\Include\$ver\um;$kit\Include\$ver\shared;$kit\Include\$ver\winrt"
+$fullLib = "$msvcLib;$kit\Lib\$ver\ucrt\x64;$kit\Lib\$ver\um\x64"
+$envMap = @(
+    "INCLUDE=$fullInclude",
+    "LIB=$fullLib",
+    "WDK_ROOT=$kit",
+    "WindowsSdkDir=$kit\",
+    "WindowsSdkVersion=$ver\"
+)
+Set-Content (Join-Path $OutDir "msvc-env.txt") -Value $envMap -Encoding ascii
+
 $manifest = @{
     name = "mycl MSVC/WDK/KMDF compatibility toolchain"
-    note = "Driver tools are copies of mycl.exe selected by argv[0]. DLLs are mycl compatibility stubs, not Microsoft components."
-    implemented = @('cl','link','lib','dumpbin','editbin')
-    stubs = @('rc','mt','ml','ml64','midl','bscmake')
+    note = "Driver tools are mycl backend drivers selected by argv[0]. -msvc-full delegates to installed MSVC/WDK tools. DLLs are mycl compatibility stubs, not Microsoft components."
+    implemented = @('cl','link','lib','dumpbin','editbin','rc','mt','ml','ml64','midl','bscmake')
+    msvc_full_bridge = @('cl','link','lib','dumpbin','editbin','rc','mt','ml','ml64','midl','bscmake')
+    stubs = @()
     dll_stubs = $dllTools
-    wdk_headers = "mycl_wdk_shim.h (supported C/C++ subset only)"
+    wdk_headers = "mycl_wdk_shim.h plus installed Windows Kits via -msvc-full / -wdm-check"
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutDir "manifest.json") -Encoding utf8
 
@@ -58,8 +92,18 @@ Implemented by mycl driver dispatch:
   dumpbin.exe  PE/COFF/PDB/CodeView inspection (mycl's existing modes)
   editbin.exe  /RELEASE and /CHECKSUM map to PE checksum update
 
-Stub tools (print an explicit unsupported diagnostic):
-  rc.exe mt.exe ml.exe ml64.exe midl.exe bscmake.exe
+Implemented compatibility tools:
+  rc.exe       .rc -> mycl RES container (manifest/rcdata/icon/bitmap subset)
+  mt.exe       manifest validation, .res creation, PE manifest overlay attach
+  ml.exe       mycl assembler subset (labels, db bytes, nop, ret)
+  ml64.exe     same encoder as ml.exe, emits mycl x64 relocatable object
+  midl.exe     minimal interface IDL -> header generation
+  bscmake.exe  .sbr files -> mycl BSC container
+
+Full MSVC/WDK mode:
+  Add -msvc-full to any tool to delegate to the installed Microsoft tool
+  found in toolchain/msvc-compat/msvc-paths.txt. This uses the real MSVC/WDK
+  headers and libraries without redistributing them.
 
 DLL stubs:
   c1.dll c1xx.dll c2.dll mspdb140.dll mspdbcore.dll mspdbcmf.dll

@@ -165,8 +165,26 @@ Ok "toolchain alias files present" ($missing -eq 0)
 if (Test-Path (Join-Path $tc "cl.exe")) {
     $tcHelp = & (Join-Path $tc "cl.exe") "/?" 2>&1 | Out-String
     Ok "toolchain cl.exe dispatch" ($tcHelp -match "cl C/C\+\+ compiler driver")
-    $stub = & (Join-Path $tc "ml64.exe") "/?" 2>&1 | Out-String
-    Ok "toolchain stub tools are explicit" ($stub -match "not lowered by mycl")
+    $rcHelp = & (Join-Path $tc "rc.exe") "/?" 2>&1 | Out-String
+    $mtHelp = & (Join-Path $tc "mt.exe") "/?" 2>&1 | Out-String
+    $mlHelp = & (Join-Path $tc "ml64.exe") "/?" 2>&1 | Out-String
+    $midlHelp = & (Join-Path $tc "midl.exe") "/?" 2>&1 | Out-String
+    $bscHelp = & (Join-Path $tc "bscmake.exe") "/?" 2>&1 | Out-String
+    Ok "toolchain secondary tools implemented" (($rcHelp -match "rc.exe") -and ($mtHelp -match "mt.exe") -and ($mlHelp -match "ml64") -and ($midlHelp -match "midl.exe") -and ($bscHelp -match "bscmake.exe"))
+
+    Set-Content -Path tc.manifest -Value '<assembly manifestVersion="1.0"><assemblyIdentity name="mycl.app" version="1.0.0.0"/></assembly>' -Encoding ascii
+    Set-Content -Path tc.rc -Value '1 24 "tc.manifest"' -Encoding ascii
+    Set-Content -Path tc.asm -Value "main:`n    db 0xB8,0x2A,0x00,0x00,0x00,0x00,0x00,0x00,0x00`n    ret`n" -Encoding ascii
+    Set-Content -Path tc.idl -Value "interface IFoo { HRESULT Bar(); };" -Encoding ascii
+    Set-Content -Path tc.sbr -Value "browse info" -Encoding ascii
+    Remove-Item tc.res, tc_mt.res, tc_ml.obj, tc.h, tc.bsc -ErrorAction SilentlyContinue
+    & (Join-Path $tc "rc.exe") /Fo:tc.res tc.rc > $null 2>&1
+    & (Join-Path $tc "mt.exe") -manifest:tc.manifest -out:tc_mt.res > $null 2>&1
+    & (Join-Path $tc "ml64.exe") /c /Fo:tc_ml.obj tc.asm > $null 2>&1
+    & (Join-Path $tc "midl.exe") /out:. tc.idl > $null 2>&1
+    & (Join-Path $tc "bscmake.exe") /o:tc.bsc tc.sbr > $null 2>&1
+    Ok "toolchain rc/mt/ml/midl/bscmake artifacts" ((Test-Path tc.res) -and (Test-Path tc_mt.res) -and (Test-Path tc_ml.obj) -and (Test-Path tc.h) -and (Test-Path tc.bsc))
+    Ok "local IDE present" ((Test-Path (Join-Path $PWD "tools\ide.py")) -and (Test-Path (Join-Path $PWD "tools\start_ide.bat")))
 
     Set-Content -Path tc_a.cpp -Value "int tc_add(int a, int b) { return a + b; }" -Encoding ascii
     Set-Content -Path tc_b.cpp -Value "int tc_add(int a, int b); int main() { return tc_add(40, 2); }" -Encoding ascii

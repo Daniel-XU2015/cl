@@ -776,19 +776,422 @@ static int runToolLib(const std::vector<std::string>& argvIn) {
 
 
 
-static int runToolStub(const std::string& tool, const std::vector<std::string>& argvIn) {
-    if (!argvIn.empty() && (argvIn[0] == "/?" || argvIn[0] == "-?" ||
-                            argvIn[0] == "--help")) {
-        std::printf("mycl %s compatibility tool\n"
-                    "  This tool is not lowered by mycl; use a real MSVC/WDK installation\n"
-                    "  for %s-specific inputs.\n", tool.c_str(), tool.c_str());
+static std::string toolLower(const std::string& s) {
+    std::string r = s;
+    for (size_t i = 0; i < r.size(); ++i)
+        if (r[i] >= 'A' && r[i] <= 'Z') r[i] = (char)(r[i] - 'A' + 'a');
+    return r;
+}
+
+static bool toolEndsWith(const std::string& s, const char* suffix) {
+    std::string a = toolLower(s), b = toolLower(std::string(suffix));
+    return a.size() >= b.size() && a.compare(a.size() - b.size(), b.size(), b) == 0;
+}
+
+static bool toolReadFile(const std::string& path, std::string& data) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char buf[8192]; size_t n;
+    data.clear();
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) data.append(buf, n);
+    std::fclose(f);
+    return true;
+}
+
+static bool toolWriteFile(const std::string& path, const std::string& data) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    size_t n = std::fwrite(data.data(), 1, data.size(), f);
+    std::fclose(f);
+    return n == data.size();
+}
+
+static std::string toolOptionValue(const std::vector<std::string>& args,
+                                   const char* prefix) {
+    std::string p = toolLower(std::string(prefix));
+    for (size_t i = 0; i < args.size(); ++i) {
+        std::string a = args[i];
+        if (a.size() > p.size() && toolLower(a).compare(0, p.size(), p) == 0)
+            return a.substr(p.size());
+        if (toolLower(a) == p && i + 1 < args.size()) return args[i + 1];
+    }
+    return std::string();
+}
+
+static std::string toolInputFile(const std::vector<std::string>& args) {
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a.empty() || a[0] == '/' || a[0] == '-') continue;
+        if (toolEndsWith(a, ".c") || toolEndsWith(a, ".cc") ||
+            toolEndsWith(a, ".cpp") || toolEndsWith(a, ".cxx")) continue;
+        if (toolEndsWith(a, ".res") || toolEndsWith(a, ".obj") ||
+            toolEndsWith(a, ".lib") || toolEndsWith(a, ".exe"))
+            continue;
+        return a;
+    }
+    return std::string();
+}
+
+static std::string toolDefaultOutput(const std::string& input, const char* ext) {
+    size_t dot = input.find_last_of('.');
+    size_t slash = input.find_last_of("/\\");
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+        return input.substr(0, dot) + std::string(ext);
+    return input + std::string(ext);
+}
+
+static bool toolHelp(const std::vector<std::string>& args) {
+    return !args.empty() && (args[0] == "/?" || args[0] == "-?" || args[0] == "--help");
+}
+
+static int runToolRc(const std::vector<std::string>& args) {
+    if (toolHelp(args) || args.empty()) {
+        std::printf("mycl rc.exe compatibility driver\n"
+                    "  rc /Fo:out.res script.rc\n"
+                    "  Supports: NAME TYPE \"file\" and RT_MANIFEST/RT_RCDATA/RT_ICON.\n");
         return 0;
     }
-    std::fprintf(stderr,
-                 "mycl-%s: error: tool '%s' is not implemented in the mycl subset\n",
-                 tool.c_str(), tool.c_str());
-    return 2;
+    std::string input = toolInputFile(args);
+    std::string output = toolOptionValue(args, "/fo:");
+    if (output.empty()) output = toolOptionValue(args, "-o");
+    if (input.empty()) { std::fprintf(stderr, "mycl-rc: error: no .rc input\n"); return 2; }
+    if (output.empty()) output = toolDefaultOutput(input, ".res");
+    std::string text;
+    if (!toolReadFile(input, text)) {
+        std::fprintf(stderr, "mycl-rc: error: cannot read '%s'\n", input.c_str());
+        return 2;
+    }
+    std::string out = "MYCLRES1\n";
+    int count = 0;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        size_t comment = line.find("//");
+        if (comment != std::string::npos) line = line.substr(0, comment);
+        while (!line.empty() && (line[0] == ' ' || line[0] == '\t' || line[0] == '\r')) line.erase(0, 1);
+        if (line.empty() || line[0] == '#') continue;
+        size_t q1 = line.find('"');
+        size_t q2 = line.find('"', q1 + 1);
+        if (q1 == std::string::npos || q2 == std::string::npos) continue;
+        std::string head = line.substr(0, q1);
+        std::string file = line.substr(q1 + 1, q2 - q1 - 1);
+        std::string name, type;
+        size_t sp = head.find_first_of(" \t");
+        if (sp == std::string::npos) continue;
+        name = head.substr(0, sp);
+        type = head.substr(sp + 1);
+        while (!type.empty() && (type[type.size() - 1] == ' ' || type[type.size() - 1] == '\t')) type.erase(type.size() - 1);
+        std::string lowType = toolLower(type);
+        if (lowType == "rt_manifest") type = "24";
+        else if (lowType == "rt_rcdata") type = "10";
+        else if (lowType == "rt_icon") type = "3";
+        else if (lowType == "rt_bitmap") type = "2";
+        else if (lowType == "rt_version") type = "16";
+        std::string bytes;
+        if (!toolReadFile(file, bytes)) {
+            std::fprintf(stderr, "mycl-rc: error: cannot read resource '%s'\n", file.c_str());
+            return 2;
+        }
+        out += name + "\n" + type + "\n" + std::to_string(bytes.size()) + "\n" + bytes;
+        ++count;
+    }
+    std::string header = "MYCLRES1\n" + std::to_string(count) + "\n";
+    out.replace(0, 9, header);
+    if (!toolWriteFile(output, out)) {
+        std::fprintf(stderr, "mycl-rc: error: cannot write '%s'\n", output.c_str());
+        return 2;
+    }
+    std::printf("mycl: %s -> %s (%d resources)\n", input.c_str(), output.c_str(), count);
+    return 0;
 }
+
+static int runToolMt(const std::vector<std::string>& args) {
+    if (toolHelp(args)) {
+        std::printf("mycl mt.exe compatibility driver\n"
+                    "  mt -manifest x.manifest -out:x.res\n"
+                    "  mt -manifest x.manifest -outputresource:x.exe[#1]\n");
+        return 0;
+    }
+    std::string manifest = toolOptionValue(args, "-manifest:");
+    if (manifest.empty()) manifest = toolOptionValue(args, "/manifest:");
+    if (manifest.empty()) manifest = toolOptionValue(args, "-manifest");
+    if (manifest.empty()) {
+        std::fprintf(stderr, "mycl-mt: error: no manifest input\n");
+        return 2;
+    }
+    std::string data;
+    if (!toolReadFile(manifest, data)) {
+        std::fprintf(stderr, "mycl-mt: error: cannot read '%s'\n", manifest.c_str());
+        return 2;
+    }
+    if (data.find("<assembly") == std::string::npos ||
+        data.find("</assembly>") == std::string::npos) {
+        std::fprintf(stderr, "mycl-mt: error: not an assembly manifest: '%s'\n", manifest.c_str());
+        return 2;
+    }
+    std::string output = toolOptionValue(args, "-out:");
+    if (output.empty()) output = toolOptionValue(args, "/out:");
+    if (!output.empty()) {
+        std::string res = "MYCLRES1\n1\n1\n24\n" + std::to_string(data.size()) + "\n" + data;
+        if (!toolWriteFile(output, res)) return 2;
+        std::printf("mycl: %s -> %s (RT_MANIFEST)\n", manifest.c_str(), output.c_str());
+        return 0;
+    }
+    std::string target = toolOptionValue(args, "-outputresource:");
+    if (target.empty()) target = toolOptionValue(args, "/outputresource:");
+    if (!target.empty()) {
+        size_t hash = target.find('#');
+        if (hash != std::string::npos) target = target.substr(0, hash);
+        std::string old;
+        toolReadFile(target, old);
+        std::string overlay = "\nMYCLMANIFEST1\n" + std::to_string(data.size()) + "\n" + data;
+        if (!toolWriteFile(target, old + overlay)) return 2;
+        std::printf("mycl: manifest attached to %s\n", target.c_str());
+        return 0;
+    }
+    std::printf("mycl: manifest OK: %s\n", manifest.c_str());
+    return 0;
+}
+
+static int runToolMl(const std::vector<std::string>& args, bool x64) {
+    if (toolHelp(args) || args.empty()) {
+        std::printf("mycl %s compatibility driver\n", x64 ? "ml64.exe" : "ml.exe");
+        std::printf("  %s /c /Fo:out.obj input.asm\n"
+                    "  Supports mycl -S listings: labels, db 0xNN, nop, ret.\n",
+                    x64 ? "ml64" : "ml");
+        return 0;
+    }
+    std::string input = toolInputFile(args);
+    std::string output = toolOptionValue(args, "/fo:");
+    if (output.empty()) output = toolOptionValue(args, "-o");
+    if (input.empty()) { std::fprintf(stderr, "mycl-ml: error: no .asm input\n"); return 2; }
+    if (output.empty()) output = toolDefaultOutput(input, ".obj");
+    std::string text;
+    if (!toolReadFile(input, text)) {
+        std::fprintf(stderr, "mycl-ml: error: cannot read '%s'\n", input.c_str());
+        return 2;
+    }
+    ObjImage obj;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        size_t c = line.find(';');
+        if (c != std::string::npos) line = line.substr(0, c);
+        while (!line.empty() && (line[0] == ' ' || line[0] == '\t' || line[0] == '\r')) line.erase(0, 1);
+        if (line.empty()) continue;
+        std::string low = toolLower(line);
+        if (low.compare(0, 5, "bits ") == 0 || low.compare(0, 8, "section ") == 0 ||
+            low.compare(0, 7, "global ") == 0 || low.compare(0, 7, "extern ") == 0)
+            continue;
+        if (line[line.size() - 1] == ':') {
+            std::string label = line.substr(0, line.size() - 1);
+            obj.labels.push_back({ label, (uint32_t)obj.code.size() });
+            continue;
+        }
+        if (low.compare(0, 3, "db ") == 0) {
+            std::string rest = line.substr(3);
+            size_t k = 0;
+            while (k < rest.size()) {
+                while (k < rest.size() && (rest[k] == ' ' || rest[k] == ',' || rest[k] == '\t')) ++k;
+                if (k >= rest.size()) break;
+                size_t begin = k;
+                while (k < rest.size() && rest[k] != ',' && rest[k] != ' ' && rest[k] != '\t') ++k;
+                std::string tok = rest.substr(begin, k - begin);
+                obj.code.push_back((unsigned char)std::strtoul(tok.c_str(), 0, 0));
+            }
+            continue;
+        }
+        if (low == "ret") { obj.code.push_back(0xC3); continue; }
+        if (low == "nop") { obj.code.push_back(0x90); continue; }
+        std::fprintf(stderr, "mycl-ml: error: unsupported directive: %s\n", line.c_str());
+        return 2;
+    }
+    std::string err;
+    if (!writeRelocatableObject(output, obj, err)) {
+        std::fprintf(stderr, "mycl-ml: error: %s (output=%s)\n", err.c_str(), output.c_str());
+        return 2;
+    }
+    std::printf("mycl: %s -> %s (%zu code bytes)\n",
+                input.c_str(), output.c_str(), obj.code.size());
+    return 0;
+}
+
+static int runToolMidl(const std::vector<std::string>& args) {
+    if (toolHelp(args) || args.empty()) {
+        std::printf("mycl midl.exe compatibility driver\n"
+                    "  midl /out:dir file.idl\n"
+                    "  Generates a minimal interface header for the supported IDL subset.\n");
+        return 0;
+    }
+    std::string input = toolInputFile(args);
+    std::string outdir = toolOptionValue(args, "/out:");
+    std::string header = toolOptionValue(args, "/header:");
+    if (header.empty()) header = toolOptionValue(args, "/h:");
+    if (input.empty()) { std::fprintf(stderr, "mycl-midl: error: no .idl input\n"); return 2; }
+    std::string text;
+    if (!toolReadFile(input, text)) return 2;
+    std::string base = input;
+    size_t dot = base.find_last_of('.');
+    if (dot != std::string::npos) base = base.substr(0, dot);
+    size_t slash = base.find_last_of("/\\");
+    std::string stem = slash == std::string::npos ? base : base.substr(slash + 1);
+    if (header.empty()) header = (outdir.empty() ? stem : outdir + "\\" + stem) + ".h";
+    std::string out = "#ifndef " + toolLower(stem) + "_H\n#define " + toolLower(stem) + "_H\n\n";
+    size_t pos = 0;
+    std::string iface;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        size_t k = line.find("interface");
+        if (k != std::string::npos && iface.empty()) {
+            size_t b = line.find('{', k);
+            size_t e = line.find(';', k);
+            size_t stop = (b != std::string::npos && (e == std::string::npos || b < e)) ? b : e;
+            if (stop != std::string::npos) {
+                std::string decl = line.substr(k + 9, stop - k - 9);
+                while (!decl.empty() && (decl[0] == ' ' || decl[0] == '\t')) decl.erase(0, 1);
+                size_t sp = decl.find_first_of(" \t:");
+                iface = sp == std::string::npos ? decl : decl.substr(0, sp);
+                out += "typedef struct " + iface + " " + iface + ";\n";
+            }
+        }
+    }
+    if (iface.empty()) iface = stem;
+    out += "\n#endif /* " + toolLower(stem) + "_H */\n";
+    if (!toolWriteFile(header, out)) {
+        std::fprintf(stderr, "mycl-midl: error: cannot write '%s'\n", header.c_str());
+        return 2;
+    }
+    std::printf("mycl: %s -> %s\n", input.c_str(), header.c_str());
+    return 0;
+}
+
+static int runToolBscmake(const std::vector<std::string>& args) {
+    if (toolHelp(args) || args.empty()) {
+        std::printf("mycl bscmake.exe compatibility driver\n"
+                    "  bscmake /o:out.bsc input.sbr...\n");
+        return 0;
+    }
+    std::string output = toolOptionValue(args, "/o:");
+    if (output.empty()) output = toolOptionValue(args, "-o");
+    if (output.empty()) output = "a.bsc";
+    std::string out = "MYCLBSC1\n";
+    int count = 0;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a.empty() || a[0] == '/' || a[0] == '-') continue;
+        std::string data;
+        if (!toolReadFile(a, data)) {
+            std::fprintf(stderr, "mycl-bscmake: cannot read '%s'\n", a.c_str());
+            return 2;
+        }
+        out += a + "\n" + std::to_string(data.size()) + "\n" + data;
+        ++count;
+    }
+    if (!toolWriteFile(output, out)) return 2;
+    std::printf("mycl: %s -> %s (%d sources)\n", "browse info", output.c_str(), count);
+    return 0;
+}
+
+static std::string toolHostPathFile() {
+    return exeDir() + "\\msvc-paths.txt";
+}
+
+static std::string toolHostPath(const std::string& tool) {
+    std::string file = toolHostPathFile();
+    std::string data;
+    if (!toolReadFile(file, data)) return std::string();
+    std::string key = toolLower(tool) + "=";
+    size_t pos = 0;
+    while (pos < data.size()) {
+        size_t eol = data.find('\n', pos);
+        if (eol == std::string::npos) eol = data.size();
+        std::string line = data.substr(pos, eol - pos);
+        pos = eol + 1;
+        while (!line.empty() && (line[line.size() - 1] == '\r' || line[line.size() - 1] == '\n')) line.erase(line.size() - 1);
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        if (toolLower(line.substr(0, eq + 1)) == key) return line.substr(eq + 1);
+    }
+    return std::string();
+}
+
+static std::string toolShellQuote(const std::string& s) {
+    std::string out = "\"";
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '"') out += "\\\"";
+        else out += s[i];
+    }
+    out += "\"";
+    return out;
+}
+
+static void toolApplyHostEnv() {
+    std::string file = exeDir() + "\\msvc-env.txt";
+    std::string data;
+    if (!toolReadFile(file, data)) return;
+    size_t pos = 0;
+    while (pos < data.size()) {
+        size_t eol = data.find('\n', pos);
+        if (eol == std::string::npos) eol = data.size();
+        std::string line = data.substr(pos, eol - pos);
+        pos = eol + 1;
+        while (!line.empty() && (line[line.size() - 1] == '\r' ||
+                                 line[line.size() - 1] == '\n'))
+            line.erase(line.size() - 1);
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string value = line.substr(eq + 1);
+        if (!key.empty()) _putenv_s(key.c_str(), value.c_str());
+    }
+}
+
+static int runHostTool(const std::string& tool, const std::vector<std::string>& args) {
+    std::string path = toolHostPath(tool);
+    if (path.empty()) {
+        std::fprintf(stderr,
+                     "mycl-%s: error: -msvc-full requires a host tool path; "
+                     "rebuild the toolchain first\n", tool.c_str());
+        return 2;
+    }
+    toolApplyHostEnv();
+    // Windows command interpreter strips the first and last quote unless the
+    // complete command is wrapped, and host tool paths contain spaces.
+    std::string cmd = "\"" + toolShellQuote(path);
+    for (size_t i = 0; i < args.size(); ++i)
+        if (args[i] != "-msvc-full" && args[i] != "/msvc-full")
+            cmd += " " + toolShellQuote(args[i]);
+    cmd += "\"";
+    return std::system(cmd.c_str());
+}
+
+static bool runToolByExtension(const std::vector<std::string>& args) {
+    std::string input;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a.empty() || a[0] == '/' || a[0] == '-') continue;
+        if (toolEndsWith(a, ".rc") || toolEndsWith(a, ".asm") ||
+            toolEndsWith(a, ".idl") || toolEndsWith(a, ".sbr") ||
+            toolEndsWith(a, ".manifest")) { input = a; break; }
+    }
+    if (input.empty()) return false;
+    if (toolEndsWith(input, ".rc")) runToolRc(args);
+    else if (toolEndsWith(input, ".asm")) runToolMl(args, true);
+    else if (toolEndsWith(input, ".idl")) runToolMidl(args);
+    else if (toolEndsWith(input, ".sbr")) runToolBscmake(args);
+    else if (toolEndsWith(input, ".manifest")) runToolMt(args);
+    return true;
+}
+
 
 int main(int argc, char** argv) {
 #ifdef MYCL_SELF_HOST
@@ -804,6 +1207,17 @@ int main(int argc, char** argv) {
     // real mycl backend driver, not a Microsoft binary.
     {
         std::string tool = toolName(argc > 0 ? argv[0] : 0);
+        bool full = false;
+        for (size_t i = 0; i < rawArgs.size(); ++i)
+            if (rawArgs[i] == "-msvc-full" || rawArgs[i] == "/msvc-full") full = true;
+        if (full) return runHostTool(tool.empty() ? "cl" : tool, rawArgs);
+        if (tool == "cl" && runToolByExtension(rawArgs)) return 0;
+        if (tool == "rc") return runToolRc(rawArgs);
+        if (tool == "mt") return runToolMt(rawArgs);
+        if (tool == "ml") return runToolMl(rawArgs, false);
+        if (tool == "ml64") return runToolMl(rawArgs, true);
+        if (tool == "midl") return runToolMidl(rawArgs);
+        if (tool == "bscmake") return runToolBscmake(rawArgs);
         if (tool == "link") return runToolLink(rawArgs);
         if (tool == "lib") return runToolLib(rawArgs);
         if (tool == "dumpbin") {
@@ -840,9 +1254,7 @@ int main(int argc, char** argv) {
             injected.push_back(fix ? "-fixchecksum" : "-k");
             rawArgs = injected;
         }
-        if (tool == "rc" || tool == "mt" || tool == "ml" || tool == "ml64" ||
-            tool == "midl" || tool == "bscmake")
-            return runToolStub(tool, rawArgs);
+
     }
     // Accept MSVC cl spelling anywhere in the command line. Mode dispatch and
     // compile parsing both consume the normalized -option form.
