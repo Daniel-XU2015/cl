@@ -199,6 +199,8 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     Ok "devenv Windows UI build" ($devSrc -match "Windows UI Application" -and $devSrc -match "winLinkCommand" -and $devSrc -match "/SUBSYSTEM:WINDOWS" -and $devSrc -match "user32.lib" -and $devSrc -match "launchProcessDetached")
     Ok "devenv VS1 icon" ($devSrc -match "VS1\.ico" -and $devSrc -match "loadAppIcon")
     Ok "devenv dark draw fix" ($devSrc -match "ButtonBarProc" -and $devSrc -match "TabProc" -and $devSrc -match "subclassTab" -and $devSrc -match "WM_PAINT")
+    Ok "devenv VS1 icon resource" ((Test-Path (Join-Path $PWD "tools\devenv.rc")) -and (Get-Content (Join-Path $PWD "tools\devenv.rc") -Raw) -match "VS1\.ico" -and $devSrc -match "WM_SETICON" -and $devSrc -match "DrawIconEx")
+    Ok "devenv no white chrome" ($devSrc -match "WS_POPUP \| WS_CLIPCHILDREN" -and $devSrc -match "ID_WIN_CLOSE" -and $devSrc -match "TrackPopupMenu" -and $devSrc -match "DarkMode_Explorer")
     $issPath = Join-Path $PWD "installer\mycl_devenv.iss"
     if (Test-Path $issPath) {
         $iss = Get-Content $issPath -Raw

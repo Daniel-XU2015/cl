@@ -9,6 +9,8 @@
 #include <commdlg.h>
 #include <richedit.h>
 #include <winhttp.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -20,6 +22,8 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 struct Project {
     std::string file;
@@ -59,6 +63,10 @@ static const int ID_REBUILD = 111;
 static const int ID_RUN = 112;
 static const int ID_CHECK = 113;
 static const int ID_ABOUT = 120;
+static const int ID_MENU = 151;
+static const int ID_WIN_MIN = 160;
+static const int ID_WIN_MAX = 161;
+static const int ID_WIN_CLOSE = 162;
 static const int ID_AI_ASK = 130;
 static const int ID_AI_EXPLAIN = 131;
 static const int ID_AI_INSERT = 132;
@@ -93,6 +101,7 @@ static HWND g_treeLabel = nullptr;
 static HWND g_outputLabel = nullptr;
 static HWND g_toolbar = nullptr;
 static HWND g_aiProvider = nullptr;
+static int g_aiProviderMode = 0;
 static HWND g_aiKey = nullptr;
 static HWND g_aiModel = nullptr;
 static HWND g_aiEndpoint = nullptr;
@@ -113,6 +122,14 @@ static std::string g_templateName;
 static std::string g_inputResult;
 static HMODULE g_richEd = nullptr;
 static HICON g_appIcon = nullptr;
+static HICON g_appIconSmall = nullptr;
+typedef bool (WINAPI *AllowDarkModeForWindowFn)(HWND, bool);
+typedef int (WINAPI *SetPreferredAppModeFn)(int);
+typedef void (WINAPI *FlushMenuThemesFn)();
+static AllowDarkModeForWindowFn g_allowDarkForWindow = nullptr;
+static SetPreferredAppModeFn g_setPreferredAppMode = nullptr;
+static FlushMenuThemesFn g_flushMenuThemes = nullptr;
+static HMODULE g_uxtheme = nullptr;
 static WNDPROC g_toolbarOldProc = nullptr;
 static WNDPROC g_aiButtonsOldProc = nullptr;
 static WNDPROC g_tabOldProc = nullptr;
@@ -134,6 +151,8 @@ static HFONT g_font = nullptr;
 static HBRUSH g_editBg = nullptr;
 static HBRUSH g_panelBg = nullptr;
 static HBRUSH g_accentBg = nullptr;
+static HMENU g_mainMenu = nullptr;
+static COLORREF g_oldScrollbarColor = 0;
 static std::vector<std::string*> g_menuTexts;
 static HACCEL g_accel = nullptr;
 static Project g_project;
@@ -752,8 +771,14 @@ static std::string httpPostJson(const std::string& url, const std::string& key,
 }
 
 static int aiProviderIndex() {
-    int index = g_aiProvider ? (int)SendMessageA(g_aiProvider, CB_GETCURSEL, 0, 0) : 0;
-    return index < 0 ? 0 : index;
+    return g_aiProviderMode == 1 ? 1 : 0;
+}
+
+static void updateProviderButtonText() {
+    if (!g_aiProvider) return;
+    SetWindowTextA(g_aiProvider, g_aiProviderMode == 0
+        ? "Provider: GitHub Copilot CLI"
+        : "Provider: OpenAI-compatible API");
 }
 
 static std::string aiRequest(const std::string& prompt, bool codeOnly, int& rc) {
@@ -1043,9 +1068,10 @@ static void openFile(const std::string& path, bool activate = true) {
     doc.title = path.empty() ? "Untitled.cpp" : baseName(path);
     doc.edit = CreateWindowExA(0, RICHEDIT_CLASSA, "",
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_MULTILINE | ES_AUTOVSCROLL |
-        ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN,
+        ES_WANTRETURN,
         0, 0, 100, 100, g_tab, (HMENU)(INT_PTR)(ID_EDIT_BASE + (int)g_docs.size()),
         nullptr, nullptr);
+    SetWindowTheme(doc.edit, L"DarkMode_Explorer", L"");
     SendMessageA(doc.edit, WM_SETFONT, (WPARAM)g_font, TRUE);
     SendMessageA(doc.edit, EM_LIMITTEXT, 4 * 1024 * 1024, 0);
     SendMessageA(doc.edit, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
@@ -1362,7 +1388,7 @@ static LRESULT CALLBACK TemplateWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             WS_CHILD | WS_VISIBLE | SS_LEFT, 384, 38, 160, 22,
             hwnd, nullptr, nullptr, nullptr);
         g_templateNameEdit = CreateWindowExA(0, "EDIT", "MyProject",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
             384, 64, 160, 26, hwnd, (HMENU)(INT_PTR)ID_TPL_NAME, nullptr, nullptr);
         SendMessageA(g_templateNameEdit, WM_SETFONT, (WPARAM)g_font, TRUE);
         CreateWindowExA(0, "STATIC", "Description",
@@ -1957,6 +1983,7 @@ static void createToolbar(HWND parent) {
     addButton(parent, "AI Ask", ID_AI_ASK, 504, 68);
     addButton(parent, "Git Commit", ID_GIT_COMMIT, 578, 92);
     addButton(parent, "AI Complete", ID_AI_COMPLETE, 676, 96);
+    addButton(parent, "Menu", ID_MENU, 778, 62);
 }
 
 static void layout() {
@@ -1964,15 +1991,21 @@ static void layout() {
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     int w = rc.right, h = rc.bottom;
-    int toolbarH = 34, statusH = 24, outputH = 180, sideW = 240, labelH = 22;
+    int titlebarH = 30, toolbarH = 34, statusH = 24, outputH = 180;
+    int sideW = 240, labelH = 22;
     int aiW = w >= 1100 ? 380 : 320;
     int centerW = w - sideW - aiW;
     if (centerW < 320) { aiW = 280; centerW = w - sideW - aiW; }
     if (centerW < 240) { aiW = 0; centerW = w - sideW; }
-    if (g_toolbar) MoveWindow(g_toolbar, 0, 0, w, toolbarH, TRUE);
-    MoveWindow(g_treeLabel, 0, toolbarH, sideW, labelH, TRUE);
-    MoveWindow(g_tree, 0, toolbarH + labelH, sideW, h - toolbarH - statusH - labelH, TRUE);
-    MoveWindow(g_tab, sideW, toolbarH, centerW, h - toolbarH - statusH - outputH, TRUE);
+    if (g_toolbar) MoveWindow(g_toolbar, 0, titlebarH, w, toolbarH, TRUE);
+    MoveWindow(GetDlgItem(g_hwnd, ID_WIN_MIN), w - 96, 3, 30, 24, TRUE);
+    MoveWindow(GetDlgItem(g_hwnd, ID_WIN_MAX), w - 64, 3, 30, 24, TRUE);
+    MoveWindow(GetDlgItem(g_hwnd, ID_WIN_CLOSE), w - 32, 3, 30, 24, TRUE);
+    MoveWindow(g_treeLabel, 0, titlebarH + toolbarH, sideW, labelH, TRUE);
+    MoveWindow(g_tree, 0, titlebarH + toolbarH + labelH, sideW,
+               h - titlebarH - toolbarH - statusH - labelH, TRUE);
+    MoveWindow(g_tab, sideW, titlebarH + toolbarH, centerW,
+               h - titlebarH - toolbarH - statusH - outputH, TRUE);
     MoveWindow(g_outputLabel, sideW, h - statusH - outputH, centerW, labelH, TRUE);
     MoveWindow(g_output, sideW, h - statusH - outputH + labelH,
                centerW, outputH - labelH, TRUE);
@@ -1982,14 +2015,14 @@ static void layout() {
         ShowWindow(g_aiEndpoint, SW_SHOW); ShowWindow(g_aiPrompt, SW_SHOW);
         ShowWindow(g_aiResponse, SW_SHOW); ShowWindow(g_aiButtons, SW_SHOW);
         MoveWindow(g_aiLabel, w - aiW, toolbarH, aiW, labelH, TRUE);
-        MoveWindow(g_aiProvider, w - aiW, toolbarH + labelH, aiW, 24, TRUE);
-        MoveWindow(g_aiKey, w - aiW, toolbarH + labelH + 28, aiW, 24, TRUE);
-        MoveWindow(g_aiModel, w - aiW, toolbarH + labelH + 56, aiW / 2 - 2, 24, TRUE);
-        MoveWindow(g_aiEndpoint, w - aiW + aiW / 2 + 2, toolbarH + labelH + 56,
+        MoveWindow(g_aiProvider, w - aiW, titlebarH + toolbarH + labelH, aiW, 24, TRUE);
+        MoveWindow(g_aiKey, w - aiW, titlebarH + toolbarH + labelH + 28, aiW, 24, TRUE);
+        MoveWindow(g_aiModel, w - aiW, titlebarH + toolbarH + labelH + 56, aiW / 2 - 2, 24, TRUE);
+        MoveWindow(g_aiEndpoint, w - aiW + aiW / 2 + 2, titlebarH + toolbarH + labelH + 56,
                    aiW / 2 - 2, 24, TRUE);
-        MoveWindow(g_aiPrompt, w - aiW, toolbarH + labelH + 84, aiW, 78, TRUE);
+        MoveWindow(g_aiPrompt, w - aiW, titlebarH + toolbarH + labelH + 84, aiW, 78, TRUE);
         MoveWindow(g_aiButtons, w - aiW, toolbarH + labelH + 166, aiW, 30, TRUE);
-        MoveWindow(g_aiResponse, w - aiW, toolbarH + labelH + 200, aiW,
+        MoveWindow(g_aiResponse, w - aiW, titlebarH + toolbarH + labelH + 200, aiW,
                    h - toolbarH - statusH - labelH - 208, TRUE);
     } else {
         ShowWindow(g_aiLabel, SW_HIDE); ShowWindow(g_aiProvider, SW_HIDE);
@@ -2041,6 +2074,10 @@ static void subclassButtonBar(HWND bar, WNDPROC& oldProc) {
 
 static LRESULT CALLBACK TabProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_CTLCOLORSCROLLBAR) {
+        SetBkColor((HDC)wParam, RGB(37, 37, 38));
+        return (LRESULT)g_panelBg;
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
@@ -2088,7 +2125,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_editBg = CreateSolidBrush(RGB(30, 30, 30));
         g_panelBg = CreateSolidBrush(RGB(37, 37, 38));
         g_accentBg = CreateSolidBrush(RGB(0, 122, 204));
-        SetMenu(hwnd, createMenu());
+        {
+            g_oldScrollbarColor = GetSysColor(COLOR_SCROLLBAR);
+            int scrollbarIndex = COLOR_SCROLLBAR;
+            COLORREF scrollbarDark = RGB(37, 37, 38);
+            SetSysColors(1, &scrollbarIndex, &scrollbarDark);
+        }
+        g_mainMenu = createMenu();
         {
             ACCEL accels[] = {
                 { FCONTROL, 'N', ID_NEW_PROJECT },
@@ -2103,6 +2146,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         g_toolbar = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 100, 34, hwnd, nullptr, nullptr, nullptr);
+        addButton(hwnd, "-", ID_WIN_MIN, 0, 30);
+        addButton(hwnd, "[ ]", ID_WIN_MAX, 0, 30);
+        addButton(hwnd, "X", ID_WIN_CLOSE, 0, 30);
         createToolbar(g_toolbar);
         subclassButtonBar(g_toolbar, g_toolbarOldProc);
         g_acList = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, "LISTBOX", "",
@@ -2124,32 +2170,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         subclassTab(g_tab);
         g_output = CreateWindowExA(0, "EDIT", "",
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
-            WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN, 0, 0, 100, 100, hwnd,
+            ES_WANTRETURN, 0, 0, 100, 100, hwnd,
             (HMENU)(INT_PTR)ID_OUTPUT, nullptr, nullptr);
         g_aiLabel = CreateWindowExA(0, "STATIC", " AI Agent",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 20, hwnd, nullptr, nullptr, nullptr);
-        g_aiProvider = CreateWindowExA(0, "COMBOBOX", "",
-            WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-            0, 0, 100, 120, hwnd, (HMENU)(INT_PTR)ID_AI_PROVIDER, nullptr, nullptr);
-        SendMessageA(g_aiProvider, CB_ADDSTRING, 0, (LPARAM)"GitHub Copilot CLI");
-        SendMessageA(g_aiProvider, CB_ADDSTRING, 0, (LPARAM)"OpenAI-compatible HTTP API");
-        SendMessageA(g_aiProvider, CB_SETCURSEL, 0, 0);
+        g_aiProvider = CreateWindowExA(0, "BUTTON", "Provider: GitHub Copilot CLI",
+            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_PROVIDER, nullptr, nullptr);
         g_aiKey = CreateWindowExA(0, "EDIT", "",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_KEY, nullptr, nullptr);
         g_aiModel = CreateWindowExA(0, "EDIT", "gpt-4o-mini",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_MODEL, nullptr, nullptr);
         g_aiEndpoint = CreateWindowExA(0, "EDIT", "https://api.openai.com/v1/chat/completions",
             WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_ENDPOINT, nullptr, nullptr);
         g_aiPrompt = CreateWindowExA(0, "EDIT", "",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL |
-            WS_VSCROLL | ES_WANTRETURN, 0, 0, 100, 96, hwnd,
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL |
+            ES_WANTRETURN, 0, 0, 100, 96, hwnd,
             (HMENU)(INT_PTR)ID_AI_PROMPT, nullptr, nullptr);
         g_aiResponse = CreateWindowExA(0, "EDIT", "",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_READONLY |
-            ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL, 0, 0, 100, 100, hwnd,
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY |
+            ES_AUTOVSCROLL, 0, 0, 100, 100, hwnd,
             (HMENU)(INT_PTR)ID_AI_RESPONSE, nullptr, nullptr);
         g_aiButtons = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 100, 30, hwnd, nullptr, nullptr, nullptr);
@@ -2161,6 +2204,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_status = CreateWindowExA(0, "STATIC", "Ready",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 24, hwnd,
             nullptr, nullptr, nullptr);
+        SetWindowTheme(g_tree, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_tab, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_output, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_aiPrompt, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_aiResponse, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_aiKey, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_aiModel, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_aiEndpoint, L"DarkMode_Explorer", L"");
+        SetWindowTheme(g_acList, L"DarkMode_Explorer", L"");
         SendMessageA(g_tree, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_output, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -2210,12 +2262,34 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_AI_APPLY: aiApply(); break;
         case ID_AI_COMPLETE: aiComplete(); break;
         case ID_AI_RESET: aiReset(); break;
+        case ID_AI_PROVIDER:
+            g_aiProviderMode = g_aiProviderMode == 0 ? 1 : 0;
+            updateProviderButtonText();
+            setStatus(g_aiProviderMode == 0 ? "AI provider: GitHub Copilot CLI" : "AI provider: OpenAI-compatible API");
+            break;
         case ID_GIT_STATUS: gitStatusCommand(); break;
         case ID_GIT_COMMIT: gitCommitCommand(); break;
         case ID_GIT_PUSH: gitPushCommand(); break;
         case ID_COMPLETE:
             if (g_active >= 0) updateCompletion(g_docs[g_active].edit);
             break;
+        case ID_MENU: {
+            HWND menuButton = GetDlgItem(g_toolbar, ID_MENU);
+            RECT rc;
+            if (menuButton && GetWindowRect(menuButton, &rc)) {
+                POINT p = { rc.left, rc.bottom };
+                UINT cmd = TrackPopupMenu(g_mainMenu, TPM_LEFTALIGN | TPM_TOPALIGN |
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, nullptr);
+                if (cmd) SendMessageA(hwnd, WM_COMMAND, cmd, 0);
+            }
+            break;
+        }
+        case ID_WIN_MIN: ShowWindow(hwnd, SW_MINIMIZE); break;
+        case ID_WIN_MAX:
+            if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            else ShowWindow(hwnd, SW_MAXIMIZE);
+            break;
+        case ID_WIN_CLOSE: DestroyWindow(hwnd); break;
         case ID_ABOUT:
             MessageBoxA(hwnd, "mycl devenv\nOffline Visual Studio-style IDE\nPure Win32/C++",
                         "About", MB_ICONINFORMATION);
@@ -2278,6 +2352,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         return 0;
     }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        RECT bar = { 0, 0, rc.right, 30 };
+        FillRect(dc, &bar, g_panelBg);
+        if (g_appIcon) DrawIconEx(dc, 8, 7, g_appIcon, 16, 16, 0, nullptr, DI_NORMAL);
+        char title[260];
+        GetWindowTextA(hwnd, title, sizeof title);
+        RECT textRect = { 32, 0, rc.right - 110, 30 };
+        SetTextColor(dc, RGB(212, 212, 212));
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextA(dc, title, -1, &textRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        RECT border = rc;
+        FrameRect(dc, &border, g_accentBg);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        POINT pt = { LOWORD(lParam), HIWORD(lParam) };
+        ScreenToClient(hwnd, &pt);
+        if (pt.y >= 0 && pt.y < 30) return HTCAPTION;
+        break;
+    }
+    case WM_NCLBUTTONDBLCLK:
+        if (wParam == HTCAPTION) {
+            if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            else ShowWindow(hwnd, SW_MAXIMIZE);
+            return 0;
+        }
+        break;
     case WM_MEASUREITEM: {
         MEASUREITEMSTRUCT* mi = (MEASUREITEMSTRUCT*)lParam;
         if (mi->CtlType == ODT_MENU && mi->itemData) {
@@ -2327,6 +2433,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         return FALSE;
     }
+    case WM_CTLCOLORSCROLLBAR:
+        SetBkColor((HDC)wParam, RGB(37, 37, 38));
+        return (LRESULT)g_panelBg;
     case WM_CTLCOLORLISTBOX:
         if ((HWND)lParam == g_acList)
             SetTextColor((HDC)wParam, RGB(150, 150, 150));
@@ -2348,6 +2457,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 1;
     }
     case WM_DESTROY:
+        {
+            int scrollbarIndex = COLOR_SCROLLBAR;
+            SetSysColors(1, &scrollbarIndex, &g_oldScrollbarColor);
+        }
+        if (g_mainMenu) DestroyMenu(g_mainMenu);
         if (g_accel) DestroyAcceleratorTable(g_accel);
         if (g_font) DeleteObject(g_font);
         if (g_editBg) DeleteObject(g_editBg);
@@ -2435,7 +2549,30 @@ static int selfTest() {
     return 0;
 }
 
-static HICON loadAppIcon() {
+static BOOL CALLBACK allowDarkChild(HWND hwnd, LPARAM) {
+    if (g_allowDarkForWindow) g_allowDarkForWindow(hwnd, true);
+    return TRUE;
+}
+
+static void enableSystemDarkMode(HWND hwnd) {
+    g_uxtheme = LoadLibraryA("uxtheme.dll");
+    if (!g_uxtheme) return;
+    g_allowDarkForWindow = (AllowDarkModeForWindowFn)
+        GetProcAddress(g_uxtheme, MAKEINTRESOURCEA(133));
+    g_setPreferredAppMode = (SetPreferredAppModeFn)
+        GetProcAddress(g_uxtheme, MAKEINTRESOURCEA(135));
+    g_flushMenuThemes = (FlushMenuThemesFn)
+        GetProcAddress(g_uxtheme, MAKEINTRESOURCEA(136));
+    // 1 = AllowDark, 2 = ForceDark.
+    if (g_setPreferredAppMode) g_setPreferredAppMode(2);
+    if (g_allowDarkForWindow) {
+        g_allowDarkForWindow(hwnd, true);
+        EnumChildWindows(hwnd, allowDarkChild, 0);
+    }
+    if (g_flushMenuThemes) g_flushMenuThemes();
+}
+
+static HICON loadAppIcon(int width, int height) {
     char exe[MAX_PATH];
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string dir = pathDir(exe);
@@ -2447,7 +2584,7 @@ static HICON loadAppIcon() {
         std::string path = joinPath(candidate, "icons\\VS1.ico");
         if (!fileExists(path)) continue;
         HICON icon = (HICON)LoadImageA(nullptr, path.c_str(), IMAGE_ICON,
-                                       0, 0, LR_LOADFROMFILE);
+                                       width, height, LR_LOADFROMFILE);
         if (icon) return icon;
     }
     return LoadIcon(nullptr, IDI_APPLICATION);
@@ -2456,7 +2593,8 @@ static HICON loadAppIcon() {
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int cmdShow) {
     if (__argc >= 2 && std::strcmp(__argv[1], "--selftest") == 0)
         return selfTest();
-    g_appIcon = loadAppIcon();
+    g_appIcon = loadAppIcon(0, 0);
+    g_appIconSmall = loadAppIcon(16, 16);
     g_richEd = LoadLibraryA("riched20.dll");
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof icc;
@@ -2469,16 +2607,31 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int cmdShow) {
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hIcon = g_appIcon;
-    wc.hIconSm = g_appIcon;
+    wc.hIconSm = g_appIconSmall ? g_appIconSmall : g_appIcon;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = kClassName;
     RegisterClassExA(&wc);
     HWND hwnd = CreateWindowExA(0, kClassName, "mycl devenv - Visual Studio-style IDE",
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+        WS_POPUP | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
         1200, 760, nullptr, nullptr, hInst, nullptr);
     if (!hwnd) return 2;
+    if (g_appIcon) {
+        SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_appIcon);
+        SendMessageA(hwnd, WM_SETICON, ICON_SMALL,
+                     (LPARAM)(g_appIconSmall ? g_appIconSmall : g_appIcon));
+    }
+    enableSystemDarkMode(hwnd);
     ShowWindow(hwnd, cmdShow);
     UpdateWindow(hwnd);
+    {
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(hwnd, 19, &dark, sizeof dark);
+        DwmSetWindowAttribute(hwnd, 20, &dark, sizeof dark);
+        COLORREF caption = RGB(37, 37, 38);
+        COLORREF captionText = RGB(212, 212, 212);
+        DwmSetWindowAttribute(hwnd, 35, &caption, sizeof caption);
+        DwmSetWindowAttribute(hwnd, 36, &captionText, sizeof captionText);
+    }
     MSG msg;
     while (GetMessageA(&msg, nullptr, 0, 0)) {
         if (!TranslateAcceleratorA(hwnd, g_accel, &msg)) {

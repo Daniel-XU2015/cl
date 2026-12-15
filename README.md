@@ -261,7 +261,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 |-------|--------|
 | C++ feature audit (49 probes) | 49 / 49 |
 | Functional regression | 28 / 28 |
-| `cl` alias regression | 98 / 98 |
+| `cl` alias regression | 100 / 100 |
 | Concrete project acceptance | 7 / 7 |
 | Local IDE build/run API | pass |
 | Desktop devenv selftest | pass |
@@ -273,6 +273,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Inno Setup icon/association script | pass |
 | Release staging | pass |
 | Desktop IDE dark paint fix | pass |
+| Desktop IDE VS1 icon and dark chrome | pass |
 | Self-hosting | pass |
 | Local WDK headers | pass |
 
@@ -566,7 +567,7 @@ mycl.exe -make -f Makefile.self self
 |--------|------|
 | C++ 特性审计（49 个探针）| 49 / 49 |
 | 功能回归 | 28 / 28 |
-| `cl` 参数回归 | 98 / 98 |
+| `cl` 参数回归 | 100 / 100 |
 | 具体工程验收 | 7 / 7 |
 | 本地 IDE 构建/运行 API | 通过 |
 | 桌面 devenv 自检 | 通过 |
@@ -578,6 +579,7 @@ mycl.exe -make -f Makefile.self self
 | Inno Setup 图标/关联脚本 | 通过 |
 | Release 产物目录 | 通过 |
 | 桌面 IDE 深色绘制修复 | 通过 |
+| 桌面 IDE VS1 图标与深色外框 | 通过 |
 | 自举 | 通过 |
 | 本地 WDK 头文件 | 通过 |
 

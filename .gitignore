@@ -15,6 +15,7 @@ devsign_*
 *.ilk
 *.lib
 *.exp
+*.res
 *.i
 *.ilk
 

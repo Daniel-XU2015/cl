@@ -207,6 +207,12 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - release 包含编译器、两个 IDE、工具链目录、图标、Web IDE 站点、启动脚本与文档。
 - Inno Setup 从 release 读取文件，安装包输出到 release。
 
+## devenv VS1 图标与深色外框
+- devenv.rc 把 VS1.ico 嵌入 devenv.exe，资源管理器与任务栏使用 VS1 图标。
+- 运行时对大/小图标显式发送 WM_SETICON，自绘标题栏也绘制 VS1 图标。
+- 标题栏改为自绘深色；菜单从工具栏 Menu 按钮弹出，避免系统亮色菜单条。
+- 原生亮色滚动条移除，滚轮/键盘仍可滚动；面板与编辑区保持深色。
+
 ## 复现
 ```powershell
 cd mycl
