@@ -88,10 +88,12 @@ The concrete acceptance project lives in `acceptance/msvc_full`. It builds
 executable, checks the driver with `-k` and `-dumpbin -all`, and verifies the
 `ntoskrnl.exe!DbgPrint` import for `DbgPrint("Hello Ring 0")`.
 
-Driver source using `<ntddk.h>`, `<ntifs.h>` or `<wdm.h>` is compiled against
-mycl's built-in WDK shim; a full WDK/SDK install is not required for that path.
-Raw WDK SDK headers and KMDF class-extension libraries still require Windows
-Kits 10, supplied through `-I`/`INCLUDE`.
+For `<ntddk.h>`, `<ntifs.h>` and `<wdm.h>`, mycl first searches the source
+directory, then `-I` directories and the current directory. A local header with
+that name is used instead of the built-in shim. If none is found, mycl's WDK
+shim is used; a full WDK/SDK install is not required for that path. Raw WDK SDK
+headers and KMDF class-extension libraries still require Windows Kits 10,
+supplied through `-I`/`INCLUDE`.
 
 Plain C structs use real byte layout, so WDK structures such as
 `UNICODE_STRING` are laid out as `Length@0`, `MaximumLength@2`, `Buffer@8`
@@ -263,6 +265,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Inno Setup icon/association script | pass |
 | Desktop IDE dark paint fix | pass |
 | Self-hosting | pass |
+| Local WDK headers | pass |
 
 Run them yourself:
 
@@ -396,9 +399,10 @@ mycl.exe -make -f Makefile.self accept
 `-dumpbin -all` 检查驱动，并验证 `DbgPrint("Hello Ring 0")` 对应的
 `ntoskrnl.exe!DbgPrint` 导入。
 
-包含 `<ntddk.h>`、`<ntifs.h>` 或 `<wdm.h>` 的驱动源码使用 mycl 内置 WDK shim，
-这条路径不需要安装完整 WDK。使用原始 WDK SDK 头文件或 KMDF class extension
-库时仍需要 Windows Kits 10，并通过 `-I`/`INCLUDE` 提供路径。
+对于 `<ntddk.h>`、`<ntifs.h>` 与 `<wdm.h>`，mycl 会先搜索源码同目录，再搜索
+`-I` 目录和当前目录；同名本地头文件存在时优先使用。未找到时才使用 mycl 内置
+WDK shim，这条路径不需要安装完整 WDK。使用原始 WDK SDK 头文件或 KMDF class
+extension 库时仍需要 Windows Kits 10，并通过 `-I`/`INCLUDE` 提供路径。
 
 普通 C 结构体使用真实字节布局：`UNICODE_STRING` 的布局为
 `Length@0`、`MaximumLength@2`、`Buffer@8`，`sizeof == 16`。如果驱动导入
@@ -558,6 +562,7 @@ mycl.exe -make -f Makefile.self self
 | Inno Setup 图标/关联脚本 | 通过 |
 | 桌面 IDE 深色绘制修复 | 通过 |
 | 自举 | 通过 |
+| 本地 WDK 头文件 | 通过 |
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File audit\run.ps1

@@ -224,6 +224,39 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
                tc.lib, tc.exe -ErrorAction SilentlyContinue
 }
 
+# --- local WDK headers beside source are preferred over the shim ---
+$localDir = Join-Path $PWD "local_wdk_test"
+New-Item -ItemType Directory -Force -Path $localDir | Out-Null
+$localHeader = @'
+#define MYCL_LOCAL_WDK_USED 1
+typedef long NTSTATUS;
+#define STATUS_SUCCESS ((NTSTATUS)0)
+typedef void* PDRIVER_OBJECT;
+typedef void* PUNICODE_STRING;
+#define DbgPrint(x)
+#define UNREFERENCED_PARAMETER(x) (void)(x)
+'@
+foreach ($h in @("wdm.h","ntddk.h","ntifs.h")) {
+    Set-Content -Path (Join-Path $localDir $h) -Value $localHeader -Encoding ascii
+    $src = Join-Path $localDir ("driver_" + $h.Replace(".","_") + ".c")
+    Set-Content -Path $src -Value @"
+#include <$h>
+#ifndef MYCL_LOCAL_WDK_USED
+this line is invalid if the shim was used
+#endif
+NTSTATUS DriverEntry(PDRIVER_OBJECT d, PUNICODE_STRING r) {
+    UNREFERENCED_PARAMETER(d);
+    UNREFERENCED_PARAMETER(r);
+    DbgPrint("local $h used\n");
+    return STATUS_SUCCESS;
+}
+"@ -Encoding ascii
+    $obj = Join-Path $localDir ("driver_" + $h.Replace(".","_") + ".obj")
+    & $cl /nologo /wdm /c $src /Fo:$obj > $null 2>&1
+    Ok "local $h used" ((Test-Path $obj) -and ($LASTEXITCODE -eq 0))
+}
+Remove-Item $localDir -Recurse -Force -ErrorAction SilentlyContinue
+
 # --- driver safety: reject kernel images that use user-mode imports ---
 Remove-Item cl_bad_kernel.sys, cl_bad_import.sys -ErrorAction SilentlyContinue
 $o = Run @("/nologo", "/sys", "/wdm", "samples/probe/p_bad_kernel_import.c", "/Fe:cl_bad_kernel.sys")

@@ -45,6 +45,25 @@ static bool isWdkShimHeader(const std::string& name) {
            name == "wdmsec.h" || name == "ntstrsafe.h";
 }
 
+static bool isLocalWdkHeader(const std::string& name) {
+    return name == "wdm.h" || name == "ntddk.h" || name == "ntifs.h";
+}
+
+static fs::path findLocalWdkHeader(const std::string& sourcePath,
+                                   const std::vector<std::string>& includeDirs,
+                                   const std::string& name) {
+    std::error_code ec;
+    fs::path beside = fs::path(sourcePath).parent_path() / name;
+    if (fs::exists(beside, ec) && !ec) return beside;
+    for (size_t i = 0; i < includeDirs.size(); ++i) {
+        fs::path candidate = fs::path(includeDirs[i]) / name;
+        if (fs::exists(candidate, ec) && !ec) return candidate;
+    }
+    fs::path here = fs::current_path(ec) / name;
+    if (!ec && fs::exists(here)) return here;
+    return fs::path();
+}
+
 static fs::path wdkShimPath(const std::string& sourcePath,
                             const std::vector<std::string>& includeDirs) {
     std::error_code ec;
@@ -440,7 +459,10 @@ bool expandIncludeFile(const std::string& path,
                         std::string name = line.substr(r + 1, e - r - 1);
                         fs::path hit;
                         if (isWdkShimHeader(name)) {
-                            hit = wdkShimPath(path, includeDirs);
+                            if (isLocalWdkHeader(name))
+                                hit = findLocalWdkHeader(path, includeDirs, name);
+                            if (hit.empty())
+                                hit = wdkShimPath(path, includeDirs);
                             if (hit.empty()) {
                                 err = "cannot find mycl WDK shim for '" + name + "'";
                                 return false;

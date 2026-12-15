@@ -197,6 +197,11 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 标签页正文由系统主题绘制为白色；现在接管 Tab 控件 WM_PAINT/WM_ERASEBKGND 并完全自绘深色背景与标签项。
 - 截图验证深色布局正常，无大面积白色区域。
 
+## 本地 WDK 头文件
+- wdm.h/ntddk.h/ntifs.h 先按源码目录、-I 目录、当前目录搜索真实头文件。
+- 找到时展开本地头文件；未找到时继续回退 src/mycl_wdk_shim.h。
+- 回归对三个头名分别用“本地宏存在”探针验证，避免误用 shim 仍编译通过。
+
 ## 复现
 ```powershell
 cd mycl
