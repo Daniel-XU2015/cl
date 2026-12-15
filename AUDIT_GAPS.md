@@ -228,6 +228,11 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - Prompt 初始文字是占位符；取得焦点即清空，首次输入不会残留提示文字。
 - 清空后失焦会恢复占位符；aiAsk 会把占位符视为空输入。
 
+## devenv 菜单显示修复
+- 根菜单由 CreateMenu 改为 CreatePopupMenu，可直接用于 TrackPopupMenu。
+- 顶层菜单项使用 MFT_STRING 与稳定的菜单文字指针；子菜单保持深色 owner-draw。
+- 实测菜单弹出尺寸 140x138，修复此前宽度只有 6 像素导致不可见的问题。
+
 ## 复现
 ```powershell
 cd mycl

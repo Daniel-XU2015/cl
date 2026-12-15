@@ -68,6 +68,12 @@ static const int ID_MENU = 151;
 static const int ID_WIN_MIN = 160;
 static const int ID_WIN_MAX = 161;
 static const int ID_WIN_CLOSE = 162;
+static const int ID_POPUP_FILE = 200;
+static const int ID_POPUP_EDIT = 201;
+static const int ID_POPUP_BUILD = 202;
+static const int ID_POPUP_AI = 203;
+static const int ID_POPUP_GIT = 204;
+static const int ID_POPUP_HELP = 205;
 static const int ID_AI_ASK = 130;
 static const int ID_AI_EXPLAIN = 131;
 static const int ID_AI_INSERT = 132;
@@ -1979,19 +1985,23 @@ static void addOwnMenuItem(HMENU menu, UINT id, const char* text) {
     InsertMenuItemA(menu, GetMenuItemCount(menu), TRUE, &mi);
 }
 
-static void addOwnPopup(HMENU parent, HMENU popup, const char* text) {
+static void addStringPopup(HMENU parent, HMENU popup, UINT id, const char* text) {
+    char* stored = menuText(text);
     MENUITEMINFOA mi;
     memset(&mi, 0, sizeof mi);
     mi.cbSize = sizeof mi;
-    mi.fMask = MIIM_SUBMENU | MIIM_TYPE | MIIM_DATA;
-    mi.fType = MFT_OWNERDRAW;
+    mi.fMask = MIIM_ID | MIIM_SUBMENU | MIIM_TYPE | MIIM_DATA;
+    mi.fType = MFT_STRING;
+    mi.wID = id;
     mi.hSubMenu = popup;
-    mi.dwItemData = (ULONG_PTR)menuText(text);
+    mi.dwTypeData = stored;
+    mi.cch = (UINT)std::strlen(stored);
+    mi.dwItemData = (ULONG_PTR)stored;
     InsertMenuItemA(parent, GetMenuItemCount(parent), TRUE, &mi);
 }
 
 static HMENU createMenu() {
-    HMENU menu = CreateMenu();
+    HMENU menu = CreatePopupMenu();
     HMENU file = CreatePopupMenu();
     addOwnMenuItem(file, ID_NEW_PROJECT, "New Project\tCtrl+N");
     addOwnMenuItem(file, ID_NEW_SOURCE, "New Source");
@@ -2029,12 +2039,12 @@ static HMENU createMenu() {
     HMENU help = CreatePopupMenu();
     addOwnMenuItem(help, ID_ABOUT, "About");
 
-    addOwnPopup(menu, file, "File");
-    addOwnPopup(menu, edit, "Edit");
-    addOwnPopup(menu, build, "Build");
-    addOwnPopup(menu, ai, "AI Agent");
-    addOwnPopup(menu, git, "Git");
-    addOwnPopup(menu, help, "Help");
+    addStringPopup(menu, file, ID_POPUP_FILE, "File");
+    addStringPopup(menu, edit, ID_POPUP_EDIT, "Edit");
+    addStringPopup(menu, build, ID_POPUP_BUILD, "Build");
+    addStringPopup(menu, ai, ID_POPUP_AI, "AI Agent");
+    addStringPopup(menu, git, ID_POPUP_GIT, "Git");
+    addStringPopup(menu, help, ID_POPUP_HELP, "Help");
     return menu;
 }
 
@@ -2503,17 +2513,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         break;
     case WM_MEASUREITEM: {
         MEASUREITEMSTRUCT* mi = (MEASUREITEMSTRUCT*)lParam;
-        if (mi->CtlType == ODT_MENU && mi->itemData) {
-            HDC dc = GetDC(nullptr);
-            SIZE sz;
-            std::string text((char*)mi->itemData);
-            std::string clean = text;
-            size_t tab = clean.find('\t');
-            if (tab != std::string::npos) clean = clean.substr(0, tab);
-            GetTextExtentPoint32A(dc, clean.c_str(), (int)clean.size(), &sz);
-            ReleaseDC(nullptr, dc);
-            mi->itemWidth = sz.cx + 32;
-            mi->itemHeight = sz.cy + 8;
+        if (mi->CtlType == ODT_MENU) {
+            mi->itemWidth = 120;
+            mi->itemHeight = 24;
+            if (mi->itemData) {
+                HDC dc = GetDC(nullptr);
+                SIZE sz;
+                std::string text((char*)mi->itemData);
+                std::string clean = text;
+                size_t tab = clean.find('\t');
+                if (tab != std::string::npos) clean = clean.substr(0, tab);
+                GetTextExtentPoint32A(dc, clean.c_str(), (int)clean.size(), &sz);
+                ReleaseDC(nullptr, dc);
+                if (sz.cx + 32 > mi->itemWidth) mi->itemWidth = sz.cx + 32;
+                mi->itemHeight = sz.cy + 8;
+            }
         }
         return TRUE;
     }
