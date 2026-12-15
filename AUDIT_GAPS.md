@@ -171,6 +171,14 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 静态库模板使用多步构建：先逐个 /c 生成 .obj，再调用 lib.exe /OUT。
 - 模板向导为深色 UI，可选择项目名并查看模板说明。
 
+## devenv AI Agent 升级
+- AI Provider 可选择 GitHub Copilot CLI 或 OpenAI-compatible HTTP API。
+- API Key 输入框为密码框；未填写时读取 OPENAI_API_KEY；模型与 Endpoint 可配置。
+- AI 响应可替换选中代码或在光标处插入；修改范围使用 CHARFORMAT2 设为斜体绿底。
+- AI 修改记录进入撤销栈，Reset 恢复原文本并清除斜体绿底。
+- 补全候选新增 AI Complete...，列表文字为灰色。
+- HTTP API 使用 WinHTTP 调用 chat/completions；密钥不会写入项目文件。
+
 ## 复现
 ```powershell
 cd mycl

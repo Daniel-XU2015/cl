@@ -8,6 +8,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <richedit.h>
+#include <winhttp.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -18,6 +19,7 @@
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "winhttp.lib")
 
 struct Project {
     std::string file;
@@ -70,6 +72,13 @@ static const int ID_TPL_CANCEL = 913;
 static const int ID_TPL_DESC = 914;
 static const int ID_INPUT_OK = 900;
 static const int ID_INPUT_CANCEL = 901;
+static const int ID_AI_PROVIDER = 22;
+static const int ID_AI_KEY = 23;
+static const int ID_AI_MODEL = 24;
+static const int ID_AI_ENDPOINT = 25;
+static const int ID_AI_APPLY = 133;
+static const int ID_AI_COMPLETE = 134;
+static const int ID_AI_RESET = 135;
 static const int ID_AI_PROMPT = 20;
 static const int ID_AI_RESPONSE = 21;
 static const int ID_EDIT_BASE = 1000;
@@ -82,6 +91,10 @@ static HWND g_status = nullptr;
 static HWND g_treeLabel = nullptr;
 static HWND g_outputLabel = nullptr;
 static HWND g_toolbar = nullptr;
+static HWND g_aiProvider = nullptr;
+static HWND g_aiKey = nullptr;
+static HWND g_aiModel = nullptr;
+static HWND g_aiEndpoint = nullptr;
 static HWND g_aiPrompt = nullptr;
 static HWND g_aiResponse = nullptr;
 static HWND g_aiButtons = nullptr;
@@ -104,6 +117,14 @@ static size_t g_acStart = 0;
 static size_t g_acEnd = 0;
 static int g_acDoc = -1;
 static bool g_acVisible = false;
+
+struct AiEditRecord {
+    int doc;
+    size_t start;
+    size_t newEnd;
+    std::string oldText;
+};
+static std::vector<AiEditRecord> g_aiEdits;
 static HFONT g_font = nullptr;
 static HBRUSH g_editBg = nullptr;
 static HBRUSH g_panelBg = nullptr;
@@ -120,8 +141,14 @@ static std::string g_dumpbin;
 
 static int findDocByHwnd(HWND hwnd);
 static std::string editText(HWND edit);
+static void aiComplete();
+static void aiApply();
+static void aiReset();
 static void updateTabTitle(size_t i);
 static void setStatus(const std::string& text);
+static void appendOutput(const std::string& text);
+static int runProcessCapture(const std::string& command, std::string& output);
+static std::string copilotCommand(const std::string& prompt, bool explain);
 
 static std::string lower(std::string s) {
     for (char& c : s) c = (char)std::tolower((unsigned char)c);
@@ -439,8 +466,9 @@ static std::vector<std::string> completionCandidates(const std::string& source,
             ++i;
         }
     }
+    if (!memberOnly) out.push_back("AI Complete...");
     std::sort(out.begin(), out.end());
-    if (out.size() > 16) out.resize(16);
+    if (out.size() > 17) out.resize(17);
     return out;
 }
 
@@ -500,6 +528,12 @@ static void acceptCompletion(int index) {
     if (!g_acVisible || g_acDoc < 0 || index < 0 ||
         index >= (int)g_acItems.size() || g_acDoc >= (int)g_docs.size()) return;
     HWND edit = g_docs[g_acDoc].edit;
+    if (g_acItems[index] == "AI Complete...") {
+        g_acVisible = false;
+        ShowWindow(g_acList, SW_HIDE);
+        aiComplete();
+        return;
+    }
     SendMessageA(edit, EM_SETSEL, (WPARAM)g_acStart, (LPARAM)g_acEnd);
     SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)g_acItems[index].c_str());
     hideCompletion();
@@ -573,6 +607,203 @@ static LRESULT CALLBACK CodeEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return rc;
     }
     return CallWindowProcA(old, hwnd, msg, wParam, lParam);
+}
+
+static std::string jsonEscape(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        unsigned char u = (unsigned char)c;
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (u < 0x20) {
+            char buf[16];
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "\\u%04x", u);
+            out += buf;
+        } else out += c;
+    }
+    return out;
+}
+
+static bool jsonParseString(const std::string& json, size_t pos, std::string& out) {
+    while (pos < json.size() && std::isspace((unsigned char)json[pos])) ++pos;
+    if (pos >= json.size() || json[pos] != '"') return false;
+    ++pos;
+    out.clear();
+    while (pos < json.size()) {
+        char c = json[pos++];
+        if (c == '"') return true;
+        if (c == '\\' && pos < json.size()) {
+            char e = json[pos++];
+            if (e == 'n') out += '\n';
+            else if (e == 'r') out += '\r';
+            else if (e == 't') out += '\t';
+            else if (e == '"') out += '"';
+            else if (e == '\\') out += '\\';
+            else if (e == '/') out += '/';
+            else if (e == 'u' && pos + 4 <= json.size()) {
+                unsigned int code = 0;
+                for (int i = 0; i < 4; ++i) {
+                    char h = json[pos++];
+                    code <<= 4;
+                    if (h >= '0' && h <= '9') code += (unsigned)(h - '0');
+                    else if (h >= 'a' && h <= 'f') code += (unsigned)(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') code += (unsigned)(h - 'A' + 10);
+                }
+                if (code < 0x80) out += (char)code;
+                else if (code < 0x800) {
+                    out += (char)(0xC0 | (code >> 6));
+                    out += (char)(0x80 | (code & 0x3F));
+                } else {
+                    out += (char)(0xE0 | (code >> 12));
+                    out += (char)(0x80 | ((code >> 6) & 0x3F));
+                    out += (char)(0x80 | (code & 0x3F));
+                }
+            } else out += e;
+        } else out += c;
+    }
+    return false;
+}
+
+static std::string jsonStringField(const std::string& json, const char* key) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t p = json.find(needle);
+    if (p == std::string::npos) return std::string();
+    p = json.find(':', p + needle.size());
+    if (p == std::string::npos) return std::string();
+    std::string value;
+    if (!jsonParseString(json, p + 1, value)) return std::string();
+    return value;
+}
+
+static std::wstring toWide(const std::string& s) {
+    if (s.empty()) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+static bool parseHttpUrl(const std::string& url, std::string& host, std::string& path) {
+    std::string u = url;
+    size_t scheme = u.find("://");
+    if (scheme != std::string::npos) u = u.substr(scheme + 3);
+    size_t slash = u.find('/');
+    if (slash == std::string::npos) { host = u; path = "/"; }
+    else { host = u.substr(0, slash); path = u.substr(slash); }
+    return !host.empty();
+}
+
+static std::string httpPostJson(const std::string& url, const std::string& key,
+                                const std::string& body) {
+    std::string host, path;
+    if (!parseHttpUrl(url, host, path)) return "invalid API endpoint";
+    std::wstring agent = toWide("mycl-devenv/1.0");
+    HINTERNET session = WinHttpOpen(agent.c_str(),
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return "WinHttpOpen failed";
+    std::wstring wideHost = toWide(host);
+    HINTERNET connect = WinHttpConnect(session, wideHost.c_str(),
+        INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!connect) { WinHttpCloseHandle(session); return "WinHttpConnect failed"; }
+    std::wstring widePath = toWide(path);
+    HINTERNET request = WinHttpOpenRequest(connect, L"POST", widePath.c_str(),
+        nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!request) {
+        WinHttpCloseHandle(connect); WinHttpCloseHandle(session);
+        return "WinHttpOpenRequest failed";
+    }
+    std::string headers = "Content-Type: application/json\r\nAuthorization: Bearer " +
+                          key + "\r\nAccept: application/json\r\n";
+    std::wstring wideHeaders = toWide(headers);
+    BOOL sent = WinHttpSendRequest(request, wideHeaders.c_str(), (DWORD)wideHeaders.size(),
+        (LPVOID)body.c_str(), (DWORD)body.size(), (DWORD)body.size(), 0);
+    if (!sent || !WinHttpReceiveResponse(request, nullptr)) {
+        WinHttpCloseHandle(request); WinHttpCloseHandle(connect); WinHttpCloseHandle(session);
+        return "API request failed";
+    }
+    std::string response;
+    for (;;) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(request, &avail) || avail == 0) break;
+        std::vector<char> buf(avail + 1);
+        DWORD got = 0;
+        if (!WinHttpReadData(request, buf.data(), avail, &got) || got == 0) break;
+        response.append(buf.data(), got);
+    }
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return response;
+}
+
+static int aiProviderIndex() {
+    int index = g_aiProvider ? (int)SendMessageA(g_aiProvider, CB_GETCURSEL, 0, 0) : 0;
+    return index < 0 ? 0 : index;
+}
+
+static std::string aiRequest(const std::string& prompt, bool codeOnly, int& rc) {
+    if (aiProviderIndex() == 0) {
+        std::string cmd = copilotCommand(prompt, !codeOnly);
+        appendOutput("> " + cmd + "\n");
+        std::string out;
+        rc = runProcessCapture(cmd, out);
+        return out;
+    }
+    std::string key = editText(g_aiKey);
+    if (key.empty()) {
+        const char* env = std::getenv("OPENAI_API_KEY");
+        if (env) key = env;
+    }
+    if (key.empty()) { rc = 2; return "API key is empty. Enter a key or set OPENAI_API_KEY."; }
+    std::string model = editText(g_aiModel);
+    if (model.empty()) model = "gpt-4o-mini";
+    std::string endpoint = editText(g_aiEndpoint);
+    if (endpoint.empty()) endpoint = "https://api.openai.com/v1/chat/completions";
+    std::string system = codeOnly
+        ? "You are a C/C++ coding assistant. Return only the code fragment, no explanation and no markdown fences."
+        : "You are a concise C/C++ coding assistant.";
+    std::string body = "{\"model\":\"" + jsonEscape(model) +
+        "\",\"messages\":[{\"role\":\"system\",\"content\":\"" + jsonEscape(system) +
+        "\"},{\"role\":\"user\",\"content\":\"" + jsonEscape(prompt) +
+        "\"}],\"temperature\":0.2}";
+    appendOutput("> HTTP POST " + endpoint + " (model=" + model + ")\n");
+    std::string response = httpPostJson(endpoint, key, body);
+    std::string content = jsonStringField(response, "content");
+    if (!content.empty()) { rc = 0; return content; }
+    rc = 1;
+    std::string err = jsonStringField(response, "message");
+    return err.empty() ? response : err;
+}
+
+static std::string cleanCodeResponse(std::string text) {
+    size_t a = 0;
+    while (a < text.size() && std::isspace((unsigned char)text[a])) ++a;
+    if (text.compare(a, 3, "```") == 0) {
+        size_t nl = text.find('\n', a + 3);
+        if (nl != std::string::npos) a = nl + 1;
+        size_t fence = text.rfind("```");
+        if (fence != std::string::npos && fence >= a) text = text.substr(a, fence - a);
+        else text = text.substr(a);
+    }
+    size_t b = text.size();
+    while (b > 0 && (text[b - 1] == '\n' || text[b - 1] == '\r')) --b;
+    return text.substr(0, b);
+}
+
+static void styleRange(HWND edit, size_t start, size_t end, bool aiStyle) {
+    if (!edit || end < start) return;
+    CHARFORMAT2A cf;
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    cf.dwMask = CFM_ITALIC | CFM_BACKCOLOR;
+    cf.dwEffects = aiStyle ? CFE_ITALIC : 0;
+    cf.crBackColor = aiStyle ? RGB(198, 255, 198) : RGB(30, 30, 30);
+    SendMessageA(edit, EM_SETSEL, (WPARAM)start, (LPARAM)end);
+    SendMessageA(edit, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
 }
 
 static std::string copilotCommand(const std::string& prompt, bool explain) {
@@ -1256,39 +1487,99 @@ static std::string oneLine(std::string s) {
     return s;
 }
 
-static void appendToEditor(HWND edit, const std::string& text) {
-    if (!edit) return;
-    SendMessageA(edit, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
-    SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)text.c_str());
-}
 
 static void aiAsk(bool explain) {
     std::string prompt = oneLine(editText(g_aiPrompt));
     std::string sel = selectedCode();
-    if (prompt.empty()) {
-        if (explain) prompt = sel.empty() ? "Explain this C/C++ code" : "Explain this C/C++ code: " + oneLine(sel);
-        else prompt = sel.empty() ? "Suggest an improvement for this C/C++ code" : "Suggest an improvement for this C/C++ code: " + oneLine(sel);
-    }
-    std::string cmd = copilotCommand(prompt, explain);
-    appendOutput("> " + cmd + "\n");
-    std::string out;
-    int rc = runProcessCapture(cmd, out);
+    if (!sel.empty() && prompt.find(sel) == std::string::npos)
+        prompt += (prompt.empty() ? std::string() : " ") + "Selected code: " + oneLine(sel);
+    if (prompt.empty()) prompt = explain ? "Explain this C/C++ code" : "Suggest an improvement for this C/C++ code";
+    int rc = 0;
+    std::string out = aiRequest(prompt, false, rc);
     SetWindowTextA(g_aiResponse, out.c_str());
     appendOutput(out);
     appendOutput("\nAI Agent exit=" + std::to_string(rc) + "\n");
-    setStatus(rc == 0 ? "AI Agent response ready" : "AI Agent failed; check gh copilot login");
+    setStatus(rc == 0 ? "AI Agent response ready" : "AI Agent failed; check provider/key/login");
+}
+
+static void aiApply() {
+    if (g_active < 0 || g_active >= (int)g_docs.size()) return;
+    std::string response = cleanCodeResponse(editText(g_aiResponse));
+    if (response.empty()) return;
+    HWND edit = g_docs[g_active].edit;
+    DWORD startDword = 0, endDword = 0;
+    SendMessageA(edit, EM_GETSEL, (WPARAM)&startDword, (LPARAM)&endDword);
+    std::string text = editText(edit);
+    size_t start = startDword <= text.size() ? (size_t)startDword : text.size();
+    size_t end = endDword <= text.size() ? (size_t)endDword : start;
+    AiEditRecord rec;
+    rec.doc = g_active;
+    rec.start = start;
+    rec.newEnd = start + response.size();
+    rec.oldText = text.substr(start, end - start);
+    SendMessageA(edit, EM_SETSEL, (WPARAM)start, (LPARAM)end);
+    SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)response.c_str());
+    g_aiEdits.push_back(rec);
+    highlightCode(edit);
+    styleRange(edit, rec.start, rec.newEnd, true);
+    g_docs[g_active].dirty = true;
+    updateTabTitle((size_t)g_active);
+    setStatus("AI changes applied; use Reset to undo");
+}
+
+static void aiReset() {
+    if (g_aiEdits.empty()) { setStatus("No AI changes to reset"); return; }
+    AiEditRecord rec = g_aiEdits.back();
+    g_aiEdits.pop_back();
+    if (rec.doc < 0 || rec.doc >= (int)g_docs.size()) return;
+    HWND edit = g_docs[rec.doc].edit;
+    SendMessageA(edit, EM_SETSEL, (WPARAM)rec.start, (LPARAM)rec.newEnd);
+    SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)rec.oldText.c_str());
+    highlightCode(edit);
+    styleRange(edit, rec.start, rec.start + rec.oldText.size(), false);
+    g_docs[rec.doc].dirty = true;
+    updateTabTitle((size_t)rec.doc);
+    setStatus("AI change reset");
+}
+
+static void aiComplete() {
+    if (g_active < 0 || g_active >= (int)g_docs.size()) return;
+    HWND edit = g_docs[g_active].edit;
+    DWORD caretDword = 0, stopDword = 0;
+    SendMessageA(edit, EM_GETSEL, (WPARAM)&caretDword, (LPARAM)&stopDword);
+    std::string text = editText(edit);
+    size_t caret = caretDword <= text.size() ? (size_t)caretDword : text.size();
+    size_t contextStart = caret > 2000 ? caret - 2000 : 0;
+    std::string prompt = "Complete the following C/C++ code at the caret. Return only code.\n" +
+                         text.substr(contextStart, caret - contextStart);
+    int rc = 0;
+    std::string out = aiRequest(prompt, true, rc);
+    std::string code = cleanCodeResponse(out);
+    SetWindowTextA(g_aiResponse, code.c_str());
+    if (rc != 0 || code.empty()) {
+        appendOutput(out);
+        setStatus("AI completion failed");
+        return;
+    }
+    AiEditRecord rec;
+    rec.doc = g_active;
+    rec.start = caret;
+    rec.newEnd = caret + code.size();
+    rec.oldText.clear();
+    SendMessageA(edit, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
+    SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)code.c_str());
+    g_aiEdits.push_back(rec);
+    highlightCode(edit);
+    styleRange(edit, rec.start, rec.newEnd, true);
+    g_docs[g_active].dirty = true;
+    updateTabTitle((size_t)g_active);
+    setStatus("AI completion inserted; use Reset to undo");
 }
 
 static void aiInsert() {
-    if (g_active < 0) return;
-    std::string response = editText(g_aiResponse);
-    if (response.empty()) return;
-    appendToEditor(g_docs[g_active].edit, "\n" + response + "\n");
-    g_docs[g_active].dirty = true;
-    updateTabTitle((size_t)g_active);
-    highlightCode(g_docs[g_active].edit);
-    setStatus("AI response inserted");
+    aiApply();
 }
+
 
 static void gitStatusCommand() {
     std::string cmd = gitCommand("status --short");
@@ -1462,9 +1753,11 @@ static HMENU createMenu() {
     addOwnMenuItem(build, ID_CHECK, "Check Driver");
 
     HMENU ai = CreatePopupMenu();
-    addOwnMenuItem(ai, ID_AI_ASK, "Ask Copilot");
+    addOwnMenuItem(ai, ID_AI_ASK, "Ask AI Agent");
     addOwnMenuItem(ai, ID_AI_EXPLAIN, "Explain Selection");
-    addOwnMenuItem(ai, ID_AI_INSERT, "Insert Response");
+    addOwnMenuItem(ai, ID_AI_COMPLETE, "Complete with AI");
+    addOwnMenuItem(ai, ID_AI_APPLY, "Apply Response");
+    addOwnMenuItem(ai, ID_AI_RESET, "Reset AI Changes");
 
     HMENU git = CreatePopupMenu();
     addOwnMenuItem(git, ID_GIT_STATUS, "Status");
@@ -1498,6 +1791,7 @@ static void createToolbar(HWND parent) {
     addButton(parent, "Check .sys", ID_CHECK, 406, 92);
     addButton(parent, "AI Ask", ID_AI_ASK, 504, 68);
     addButton(parent, "Git Commit", ID_GIT_COMMIT, 578, 92);
+    addButton(parent, "AI Complete", ID_AI_COMPLETE, 676, 96);
 }
 
 static void layout() {
@@ -1518,15 +1812,24 @@ static void layout() {
     MoveWindow(g_output, sideW, h - statusH - outputH + labelH,
                centerW, outputH - labelH, TRUE);
     if (aiW > 0) {
-        ShowWindow(g_aiLabel, SW_SHOW); ShowWindow(g_aiPrompt, SW_SHOW);
+        ShowWindow(g_aiLabel, SW_SHOW); ShowWindow(g_aiProvider, SW_SHOW);
+        ShowWindow(g_aiKey, SW_SHOW); ShowWindow(g_aiModel, SW_SHOW);
+        ShowWindow(g_aiEndpoint, SW_SHOW); ShowWindow(g_aiPrompt, SW_SHOW);
         ShowWindow(g_aiResponse, SW_SHOW); ShowWindow(g_aiButtons, SW_SHOW);
         MoveWindow(g_aiLabel, w - aiW, toolbarH, aiW, labelH, TRUE);
-        MoveWindow(g_aiPrompt, w - aiW, toolbarH + labelH, aiW, 78, TRUE);
-        MoveWindow(g_aiButtons, w - aiW, toolbarH + labelH + 82, aiW, 30, TRUE);
-        MoveWindow(g_aiResponse, w - aiW, toolbarH + labelH + 116, aiW,
-                   h - toolbarH - statusH - labelH - 124, TRUE);
+        MoveWindow(g_aiProvider, w - aiW, toolbarH + labelH, aiW, 24, TRUE);
+        MoveWindow(g_aiKey, w - aiW, toolbarH + labelH + 28, aiW, 24, TRUE);
+        MoveWindow(g_aiModel, w - aiW, toolbarH + labelH + 56, aiW / 2 - 2, 24, TRUE);
+        MoveWindow(g_aiEndpoint, w - aiW + aiW / 2 + 2, toolbarH + labelH + 56,
+                   aiW / 2 - 2, 24, TRUE);
+        MoveWindow(g_aiPrompt, w - aiW, toolbarH + labelH + 84, aiW, 78, TRUE);
+        MoveWindow(g_aiButtons, w - aiW, toolbarH + labelH + 166, aiW, 30, TRUE);
+        MoveWindow(g_aiResponse, w - aiW, toolbarH + labelH + 200, aiW,
+                   h - toolbarH - statusH - labelH - 208, TRUE);
     } else {
-        ShowWindow(g_aiLabel, SW_HIDE); ShowWindow(g_aiPrompt, SW_HIDE);
+        ShowWindow(g_aiLabel, SW_HIDE); ShowWindow(g_aiProvider, SW_HIDE);
+        ShowWindow(g_aiKey, SW_HIDE); ShowWindow(g_aiModel, SW_HIDE);
+        ShowWindow(g_aiEndpoint, SW_HIDE); ShowWindow(g_aiPrompt, SW_HIDE);
         ShowWindow(g_aiResponse, SW_HIDE); ShowWindow(g_aiButtons, SW_HIDE);
     }
     MoveWindow(g_status, 0, h - statusH, w, statusH, TRUE);
@@ -1585,8 +1888,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
             WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN, 0, 0, 100, 100, hwnd,
             (HMENU)(INT_PTR)ID_OUTPUT, nullptr, nullptr);
-        g_aiLabel = CreateWindowExA(0, "STATIC", " AI Agent (GitHub Copilot)",
+        g_aiLabel = CreateWindowExA(0, "STATIC", " AI Agent",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 20, hwnd, nullptr, nullptr, nullptr);
+        g_aiProvider = CreateWindowExA(0, "COMBOBOX", "",
+            WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+            0, 0, 100, 120, hwnd, (HMENU)(INT_PTR)ID_AI_PROVIDER, nullptr, nullptr);
+        SendMessageA(g_aiProvider, CB_ADDSTRING, 0, (LPARAM)"GitHub Copilot CLI");
+        SendMessageA(g_aiProvider, CB_ADDSTRING, 0, (LPARAM)"OpenAI-compatible HTTP API");
+        SendMessageA(g_aiProvider, CB_SETCURSEL, 0, 0);
+        g_aiKey = CreateWindowExA(0, "EDIT", "",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL,
+            0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_KEY, nullptr, nullptr);
+        g_aiModel = CreateWindowExA(0, "EDIT", "gpt-4o-mini",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_MODEL, nullptr, nullptr);
+        g_aiEndpoint = CreateWindowExA(0, "EDIT", "https://api.openai.com/v1/chat/completions",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_ENDPOINT, nullptr, nullptr);
         g_aiPrompt = CreateWindowExA(0, "EDIT", "",
             WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL |
             WS_VSCROLL | ES_WANTRETURN, 0, 0, 100, 96, hwnd,
@@ -1597,18 +1915,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             (HMENU)(INT_PTR)ID_AI_RESPONSE, nullptr, nullptr);
         g_aiButtons = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 100, 30, hwnd, nullptr, nullptr, nullptr);
-        addButton(g_aiButtons, "Ask", ID_AI_ASK, 4, 82);
-        addButton(g_aiButtons, "Explain", ID_AI_EXPLAIN, 92, 82);
-        addButton(g_aiButtons, "Insert", ID_AI_INSERT, 180, 82);
+        addButton(g_aiButtons, "Ask", ID_AI_ASK, 4, 62);
+        addButton(g_aiButtons, "Explain", ID_AI_EXPLAIN, 70, 70);
+        addButton(g_aiButtons, "Apply", ID_AI_APPLY, 144, 62);
+        addButton(g_aiButtons, "Reset", ID_AI_RESET, 210, 62);
         g_status = CreateWindowExA(0, "STATIC", "Ready",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 24, hwnd,
             nullptr, nullptr, nullptr);
         SendMessageA(g_tree, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_output, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiProvider, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiKey, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiModel, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiEndpoint, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiPrompt, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiResponse, WM_SETFONT, (WPARAM)g_font, TRUE);
-        SendMessageA(g_aiPrompt, WM_SETTEXT, 0, (LPARAM)"Ask Copilot about this code...");
+        SendMessageA(g_aiPrompt, WM_SETTEXT, 0, (LPARAM)"Ask the AI agent about this code...");
         TreeView_SetBkColor(g_tree, RGB(37, 37, 38));
         TreeView_SetTextColor(g_tree, RGB(212, 212, 212));
         SendMessageA(g_treeLabel, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -1645,6 +1968,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_AI_ASK: aiAsk(false); break;
         case ID_AI_EXPLAIN: aiAsk(true); break;
         case ID_AI_INSERT: aiInsert(); break;
+        case ID_AI_APPLY: aiApply(); break;
+        case ID_AI_COMPLETE: aiComplete(); break;
+        case ID_AI_RESET: aiReset(); break;
         case ID_GIT_STATUS: gitStatusCommand(); break;
         case ID_GIT_COMMIT: gitCommitCommand(); break;
         case ID_GIT_PUSH: gitPushCommand(); break;
@@ -1757,7 +2083,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return FALSE;
     }
     case WM_CTLCOLORLISTBOX:
-        SetTextColor((HDC)wParam, RGB(212, 212, 212));
+        if ((HWND)lParam == g_acList)
+            SetTextColor((HDC)wParam, RGB(150, 150, 150));
+        else
+            SetTextColor((HDC)wParam, RGB(212, 212, 212));
         SetBkColor((HDC)wParam, RGB(30, 30, 30));
         return (LRESULT)g_editBg;
     case WM_CTLCOLOREDIT:
@@ -1834,6 +2163,17 @@ static int selfTest() {
     lib.output = "C:////demo////demo.lib";
     lib.sources.push_back("C:////demo////demo.cpp");
     if (libraryCommand(lib).find("lib.exe") == std::string::npos) return 13;
+    std::vector<std::string> ac = completionCandidates("int main(){ return 0; }", "in", false);
+    bool hasAi = false;
+    for (const auto& item : ac) if (item == "AI Complete...") hasAi = true;
+    if (!hasAi) return 14;
+    std::string enc = jsonEscape("a\"b\n");
+    if (enc.find("\\\"") == std::string::npos || enc.find("\\n") == std::string::npos) return 15;
+    std::string j = "{\"choices\":[{\"message\":{\"content\":\"hello\\nworld\"}}]}";
+    std::string content = jsonStringField(j, "content");
+    if (content != "hello\nworld") return 16;
+    std::string cleaned = cleanCodeResponse("```cpp\nint x = 1;\n```");
+    if (cleaned != "int x = 1;") return 17;
     std::printf("mycl devenv selftest OK\n");
     return 0;
 }

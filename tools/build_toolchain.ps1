@@ -32,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw "C IDE build failed" }
 Write-Host "== build desktop devenv =="
 $devenvSrc = Join-Path $repo "tools\devenv.cpp"
 $devenvExe = Join-Path $repo "tools\devenv.exe"
-& $msvc /nologo /EHsc /std:c++17 /utf-8 /O2 /W4 /D_CRT_SECURE_NO_WARNINGS /Fe:$devenvExe $devenvSrc /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib comdlg32.lib
+& $msvc /nologo /EHsc /std:c++17 /utf-8 /O2 /W4 /D_CRT_SECURE_NO_WARNINGS /Fe:$devenvExe $devenvSrc /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib comctl32.lib shell32.lib comdlg32.lib winhttp.lib
 if ($LASTEXITCODE -ne 0) { throw "desktop devenv build failed" }
 
 $dllTools = @('c1.dll','c1xx.dll','c2.dll','mspdb140.dll','mspdbcore.dll','mspdbcmf.dll')

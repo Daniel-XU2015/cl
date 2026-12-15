@@ -204,9 +204,14 @@ document tabs, code editor, Output pane, and status bar. It supports:
   steps over it
 - Dark-only theme: owner-drawn menus/buttons/tabs, dark editor, Output pane
   and AI panel
-- AI Agent panel backed by `gh copilot` (`suggest`/`explain`) when the GitHub
-  CLI with Copilot is installed and authenticated; responses can be inserted
-  into the editor
+- AI Agent panel with provider selection: GitHub Copilot CLI or an
+  OpenAI-compatible HTTP API; API key, model and endpoint fields are local
+  only and can fall back to `OPENAI_API_KEY`
+- AI responses can directly replace the current selection or insert at the
+  caret; AI-written ranges are italic with a green background
+- Reset button/menu undoes the last AI edit
+- AI-assisted completion appears as `AI Complete...` in the gray completion
+  popup; Ctrl+Space and normal typing still work
 - Git panel and menu: Status, Commit... and Push through `git -C <repo> ...`
 - Offline operation through `toolchain/msvc-compat/cl.exe`
 
@@ -236,6 +241,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop IDE highlight/dark/AI/Git checks | pass |
 | Desktop IDE code completion | pass |
 | Desktop IDE project templates | pass |
+| Desktop IDE AI API key/edit/reset/completion | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -475,8 +481,11 @@ tools\start_devenv.bat
   类型、当前文档符号和常用 API；Enter/Tab 或双击插入
 - 自动补全成对符号：`(`、`[`、`{`、`"`、`'`；输入已有闭合符号时直接跳过
 - 全深色主题：自绘菜单/按钮/标签页，以及深色编辑区、输出窗格和 AI 面板
-- AI Agent 面板：本机安装并登录 GitHub CLI + Copilot 后，通过
-  `gh copilot suggest` / `gh copilot explain` 工作；结果可插入编辑器
+- AI Agent 面板：可选择 GitHub Copilot CLI 或 OpenAI 兼容 HTTP API；支持
+  API Key、模型与 Endpoint 输入，未填写 Key 时使用 `OPENAI_API_KEY` 环境变量
+- AI 响应可直接替换选中代码或在光标处插入；AI 修改显示为斜体绿底
+- Reset 按钮/菜单撤销最近一次 AI 修改
+- 补全候选中的 `AI Complete...` 调用 AI 介入补全，候选列表为灰色
 - Git 菜单：Status、Commit...、Push，通过 `git -C <repo> ...` 执行
 - 通过 `toolchain/msvc-compat/cl.exe` 离线工作
 
@@ -505,6 +514,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 IDE 高亮/深色/AI/Git 检查 | 通过 |
 | 桌面 IDE 代码补全 | 通过 |
 | 桌面 IDE 项目模板 | 通过 |
+| 桌面 IDE AI Key/改码/Reset/补全 | 通过 |
 | 自举 | 通过 |
 
 ```powershell

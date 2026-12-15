@@ -193,6 +193,9 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     Ok "devenv code completion" ($devSrc -match "completionCandidates" -and $devSrc -match "ID_COMPLETE" -and $devSrc -match "VK_SPACE" -and $devSrc -match "acceptCompletion")
     Ok "devenv auto close pairs" ($devSrc -match "autoPair" -and $devSrc -match "close = '\)'" -and $devSrc -match "close = '\}'")
     Ok "devenv project templates" ($devSrc -match "kTemplates" -and $devSrc -match "chooseTemplate" -and $devSrc -match "WDM Driver" -and $devSrc -match "KMDF Driver" -and $devSrc -match "Static Library")
+    Ok "devenv AI api key/provider" ($devSrc -match "ID_AI_KEY" -and $devSrc -match "ID_AI_PROVIDER" -and $devSrc -match "OPENAI_API_KEY" -and $devSrc -match "httpPostJson")
+    Ok "devenv AI edits" ($devSrc -match "AiEditRecord" -and $devSrc -match "CFE_ITALIC" -and $devSrc -match "RGB\(198, 255, 198\)" -and $devSrc -match "aiReset")
+    Ok "devenv AI completion" ($devSrc -match "AI Complete\.\.\." -and $devSrc -match "aiComplete" -and $devSrc -match "RGB\(150, 150, 150\)")
     if (Test-Path (Join-Path $PWD "tools\devenv.exe")) {
         & (Join-Path $PWD "tools\devenv.exe") --selftest > $null 2>&1
         Ok "desktop devenv selftest" ($LASTEXITCODE -eq 0)
