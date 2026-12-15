@@ -179,6 +179,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 补全候选新增 AI Complete...，列表文字为灰色。
 - HTTP API 使用 WinHTTP 调用 chat/completions；密钥不会写入项目文件。
 
+## devenv Windows UI 构建
+- 项目模板新增 Windows UI Application：WinMain、WndProc、菜单、WM_PAINT 与 manifest 资源。
+- 项目类型新增 win；生成 .exe、.manifest 与 .rc。
+- 构建通过真实 MSVC/Windows SDK 桥接：cl -msvc-full /c、rc -msvc-full、link -msvc-full /SUBSYSTEM:WINDOWS。
+- 链接 user32/gdi32/comctl32/shell32；GUI 程序使用独立进程异步启动。
+- 实测生成 ui.exe 并以窗口标题 "mycl Windows UI" 启动成功。
+
 ## 复现
 ```powershell
 cd mycl

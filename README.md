@@ -190,10 +190,13 @@ Visual Studio-style layout: menu bar, toolbar, Solution Explorer tree,
 document tabs, code editor, Output pane, and status bar. It supports:
 
 - Project template wizard: Console Application, Empty Project, WDM Driver,
-  KMDF Driver, Windows DLL and Static Library
+  KMDF Driver, Windows UI Application, Windows DLL and Static Library
 - New Project / New Source / Open / Save / Save As / Close
-- `.myclproj` projects with `.exe`, `.sys`, `.dll` and `.lib` modes
+- `.myclproj` projects with `.exe`, `.sys`, `.win`, `.dll` and `.lib` modes
 - Build (F7), Clean, Run (F5), Check Driver
+- Windows UI projects build through the installed MSVC/Windows SDK bridge:
+  `cl.exe -msvc-full /c` + `rc.exe -msvc-full` + `link.exe -msvc-full
+  /SUBSYSTEM:WINDOWS`; Win32 windows launch asynchronously
 - Ctrl+N / Ctrl+O / Ctrl+S accelerators
 - Syntax-highlighted RichEdit editor for C/C++ keywords, types, comments,
   strings and preprocessor lines
@@ -242,6 +245,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop IDE code completion | pass |
 | Desktop IDE project templates | pass |
 | Desktop IDE AI API key/edit/reset/completion | pass |
+| Desktop IDE Windows UI build | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -471,9 +475,10 @@ tools\start_devenv.bat
 菜单栏、工具栏、解决方案资源管理器树、文档标签、代码编辑区、输出窗格和状态栏。
 支持：
 
-- 项目模板向导：控制台程序、空项目、WDM 驱动、KMDF 驱动、Windows DLL、静态库
+- 项目模板向导：控制台程序、空项目、WDM 驱动、KMDF 驱动、Windows UI 应用、
+  Windows DLL、静态库
 - 新建项目 / 新建源文件 / 打开 / 保存 / 另存为 / 关闭
-- `.myclproj` 项目，支持 `.exe`、`.sys`、`.dll`、`.lib`
+- `.myclproj` 项目，支持 `.exe`、`.sys`、`.win`、`.dll`、`.lib`
 - Build（F7）、Clean、Run（F5）、Check Driver
 - Ctrl+N / Ctrl+O / Ctrl+S 快捷键
 - C/C++ RichEdit 语法高亮：关键字、类型、注释、字符串、预处理行
@@ -487,6 +492,9 @@ tools\start_devenv.bat
 - Reset 按钮/菜单撤销最近一次 AI 修改
 - 补全候选中的 `AI Complete...` 调用 AI 介入补全，候选列表为灰色
 - Git 菜单：Status、Commit...、Push，通过 `git -C <repo> ...` 执行
+- Windows UI 项目通过本机 MSVC/Windows SDK 桥接构建：
+  `cl.exe -msvc-full /c` + `rc.exe -msvc-full` + `link.exe -msvc-full
+  /SUBSYSTEM:WINDOWS`；GUI 程序异步启动，不阻塞 IDE
 - 通过 `toolchain/msvc-compat/cl.exe` 离线工作
 
 这是轻量级 Visual Studio 风格外壳，不是 Visual Studio 本身；项目格式和编辑器
@@ -515,6 +523,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 IDE 代码补全 | 通过 |
 | 桌面 IDE 项目模板 | 通过 |
 | 桌面 IDE AI Key/改码/Reset/补全 | 通过 |
+| 桌面 IDE Windows UI 构建 | 通过 |
 | 自举 | 通过 |
 
 ```powershell

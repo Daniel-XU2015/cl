@@ -29,6 +29,7 @@ struct Project {
     std::string kind = "exe";
     bool driver = false;
     std::vector<std::string> sources;
+    std::vector<std::string> resources;
 };
 
 struct Doc {
@@ -245,6 +246,7 @@ static void detectRoot() {
 
 static bool parseProjectContent(const std::string& text, Project& p, bool resolve) {
     p.sources.clear();
+    p.resources.clear();
     p.driver = false;
     p.kind = "exe";
     size_t pos = 0;
@@ -267,6 +269,9 @@ static bool parseProjectContent(const std::string& text, Project& p, bool resolv
         else if (key == "source") {
             std::string src = resolve && !value.empty() && value[1] != ':' ? joinPath(p.dir, value) : value;
             if (!src.empty()) p.sources.push_back(src);
+        } else if (key == "resource") {
+            std::string rc = resolve && !value.empty() && value[1] != ':' ? joinPath(p.dir, value) : value;
+            if (!rc.empty()) p.resources.push_back(rc);
         }
     }
     if (p.name.empty()) p.name = baseName(p.file);
@@ -287,6 +292,8 @@ static std::string projectContent(const Project& p) {
     s += "output=" + relativePath(p.dir, p.output) + "\n";
     for (const auto& src : p.sources)
         s += "source=" + relativePath(p.dir, src) + "\n";
+    for (const auto& rc : p.resources)
+        s += "resource=" + relativePath(p.dir, rc) + "\n";
     return s;
 }
 
@@ -839,9 +846,39 @@ static std::string libraryCommand(const Project& p) {
     return cmd;
 }
 
+static std::string resourceObjectPath(const Project& p, const std::string& resource) {
+    std::string name = baseName(resource);
+    size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos) name = name.substr(0, dot);
+    return joinPath(p.dir, name + ".res");
+}
+
+static std::string winCompileCommand(const Project& p, const std::string& source) {
+    std::string cl = joinPath(g_repo, "toolchain\\msvc-compat\\cl.exe");
+    return quoteArg(cl) + " -msvc-full /nologo /std:c++17 /EHsc /O2 /c " +
+           quoteArg(source) + " /Fo:" + quoteArg(objectPathFor(p, source));
+}
+
+static std::string winResourceCommand(const Project& p, const std::string& resource) {
+    std::string rc = joinPath(g_repo, "toolchain\\msvc-compat\\rc.exe");
+    return quoteArg(rc) + " -msvc-full /fo " +
+           quoteArg(resourceObjectPath(p, resource)) + " " + quoteArg(resource);
+}
+
+static std::string winLinkCommand(const Project& p) {
+    std::string link = joinPath(g_repo, "toolchain\\msvc-compat\\link.exe");
+    std::string cmd = quoteArg(link) + " -msvc-full /nologo /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:" +
+                      quoteArg(p.output);
+    for (const auto& src : p.sources) cmd += " " + quoteArg(objectPathFor(p, src));
+    for (const auto& rc : p.resources) cmd += " " + quoteArg(resourceObjectPath(p, rc));
+    cmd += " user32.lib gdi32.lib comctl32.lib shell32.lib";
+    return cmd;
+}
+
 static std::string buildCommand(const Project& p, const std::string& cl) {
     std::string kind = projectKind(p);
     std::string cmd = quoteArg(cl) + " /nologo ";
+    if (kind == "win") return winLinkCommand(p);
     if (kind == "sys") cmd += "/kernel /wdm /gs /seh ";
     else if (kind == "dll") cmd += "/std:c++17 /EHsc /O2 /LD ";
     else if (kind == "lib") cmd += "/std:c++17 /EHsc /O2 /c ";
@@ -1114,6 +1151,58 @@ static const ProjectTemplate kTemplates[] = {
       "    UNREFERENCED_PARAMETER(DeviceInit);\n"
       "    return STATUS_SUCCESS;\n"
       "}\n" },
+    { "Windows UI Application", "Win32 desktop window with WinMain, WndProc, menu and manifest",
+      "win", "main.cpp",
+      "#define WIN32_LEAN_AND_MEAN\n"
+      "#include <windows.h>\n\n"
+      "#define IDM_EXIT 1001\n\n"
+      "static const char kClassName[] = \"MyclWinUiWindow\";\n\n"
+      "static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {\n"
+      "    switch (msg) {\n"
+      "    case WM_COMMAND:/n"
+      "        if (LOWORD(wParam) == IDM_EXIT) { DestroyWindow(hwnd); return 0; }\n"
+      "        return 0;\n"
+      "    case WM_PAINT: {\n"
+      "        PAINTSTRUCT ps;\n"
+      "        HDC hdc = BeginPaint(hwnd, &ps);\n"
+      "        const char* text = \"Hello from mycl Windows UI\";\n"
+      "        DrawTextA(hdc, text, -1, &ps.rcPaint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);\n"
+      "        EndPaint(hwnd, &ps);\n"
+      "        return 0;\n"
+      "    }\n"
+      "    case WM_DESTROY:/n"
+      "        PostQuitMessage(0);\n"
+      "        return 0;\n"
+      "    }\n"
+      "    return DefWindowProcA(hwnd, msg, wParam, lParam);\n"
+      "}\n\n"
+      "int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int cmdShow) {\n"
+      "    WNDCLASSEXA wc;\n"
+      "    memset(&wc, 0, sizeof wc);\n"
+      "    wc.cbSize = sizeof wc;\n"
+      "    wc.lpfnWndProc = WndProc;\n"
+      "    wc.hInstance = hInstance;\n"
+      "    wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);\n"
+      "    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);\n"
+      "    wc.lpszClassName = kClassName;\n"
+      "    RegisterClassExA(&wc);\n\n"
+      "    HMENU menu = CreateMenu();\n"
+      "    HMENU file = CreatePopupMenu();\n"
+      "    AppendMenuA(file, MF_STRING, IDM_EXIT, \"Exit\");\n"
+      "    AppendMenuA(menu, MF_POPUP, (UINT_PTR)file, \"File\");\n\n"
+      "    HWND hwnd = CreateWindowExA(0, kClassName, \"mycl Windows UI\",\n"
+      "        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 640, 420,\n"
+      "        nullptr, menu, hInstance, nullptr);\n"
+      "    if (!hwnd) return 1;\n"
+      "    ShowWindow(hwnd, cmdShow);\n"
+      "    UpdateWindow(hwnd);\n\n"
+      "    MSG msg;\n"
+      "    while (GetMessageA(&msg, nullptr, 0, 0)) {\n"
+      "        TranslateMessage(&msg);\n"
+      "        DispatchMessageA(&msg);\n"
+      "    }\n"
+      "    return (int)msg.wParam;\n"
+      "}\n" },
     { "Windows DLL", "Shared library .dll with DllMain",
       "dll", "dllmain.cpp",
       "int DllMain(void* module, unsigned long reason, void* reserved) {\n"
@@ -1136,6 +1225,7 @@ static const ProjectTemplate& templateAt(size_t index) {
 
 static std::string templateOutputName(const std::string& stem, const std::string& kind) {
     if (kind == "sys") return stem + ".sys";
+    if (kind == "win") return stem + ".exe";
     if (kind == "dll") return stem + ".dll";
     if (kind == "lib") return stem + ".lib";
     return stem + ".exe";
@@ -1162,6 +1252,24 @@ static bool createProjectFromTemplate(const std::string& path,
     p.driver = std::string(tpl.kind) == "sys";
     p.output = joinPath(dir, templateOutputName(stem, p.kind));
     p.sources.push_back(source);
+    if (p.kind == "win") {
+        std::string manifestPath = joinPath(dir, stem + ".manifest");
+        std::string resourcePath = joinPath(dir, stem + ".rc");
+        std::string manifest =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+            "<assembly manifestVersion=\"1.0\" xmlns=\"urn:schemas-microsoft-com:asm.v1\">\n"
+            "  <assemblyIdentity type=\"win32\" name=\"mycl.WinUI\" version=\"1.0.0.0\"/>\n"
+            "  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n"
+            "    <windowsSettings>\n"
+            "      <dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true</dpiAware>\n"
+            "    </windowsSettings>\n"
+            "  </application>\n"
+            "</assembly>\n";
+        std::string resource = "1 24 \"" + stem + ".manifest\"\n";
+        writeAll(manifestPath, manifest);
+        writeAll(resourcePath, resource);
+        p.resources.push_back(resourcePath);
+    }
     if (!writeAll(path, projectContent(p))) {
         MessageBoxA(g_hwnd, "Cannot write project file", path.c_str(), MB_ICONERROR);
         return false;
@@ -1392,6 +1500,14 @@ static void buildCommand(bool clean) {
     if (!saveAll()) return;
     if (clean) {
         if (fileExists(g_project.output)) DeleteFileA(g_project.output.c_str());
+        for (const auto& src : g_project.sources) {
+            std::string obj = objectPathFor(g_project, src);
+            if (fileExists(obj)) DeleteFileA(obj.c_str());
+        }
+        for (const auto& res : g_project.resources) {
+            std::string obj = resourceObjectPath(g_project, res);
+            if (fileExists(obj)) DeleteFileA(obj.c_str());
+        }
         appendOutput("Clean: " + g_project.output + "\n");
         setStatus("Clean complete");
         return;
@@ -1404,7 +1520,30 @@ static void buildCommand(bool clean) {
     saveProject();
     std::string out;
     int rc = 0;
-    if (projectKind(g_project) == "lib") {
+    if (projectKind(g_project) == "win") {
+        for (const auto& src : g_project.sources) {
+            std::string cmd = winCompileCommand(g_project, src);
+            appendOutput("> " + cmd + "\n");
+            rc = runProcessCapture(cmd, out);
+            appendOutput(out);
+            if (rc != 0) break;
+        }
+        if (rc == 0) {
+            for (const auto& res : g_project.resources) {
+                std::string cmd = winResourceCommand(g_project, res);
+                appendOutput("> " + cmd + "\n");
+                rc = runProcessCapture(cmd, out);
+                appendOutput(out);
+                if (rc != 0) break;
+            }
+        }
+        if (rc == 0) {
+            std::string cmd = winLinkCommand(g_project);
+            appendOutput("> " + cmd + "\n");
+            rc = runProcessCapture(cmd, out);
+            appendOutput(out);
+        }
+    } else if (projectKind(g_project) == "lib") {
         for (const auto& src : g_project.sources) {
             std::string cmd = compileObjectCommand(g_project, src, g_cl);
             appendOutput("> " + cmd + "\n");
@@ -1430,6 +1569,22 @@ static void buildCommand(bool clean) {
     appendOutput(std::string("Build exit=") + std::to_string(rc) + "\n");
 }
 
+static bool launchProcessDetached(const std::string& command) {
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    memset(&pi, 0, sizeof pi);
+    si.cb = sizeof si;
+    std::vector<char> cmd(command.begin(), command.end());
+    cmd.push_back(0);
+    BOOL ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                             CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi);
+    if (!ok) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 static void runCommand() {
     if (!saveAll()) return;
     if (!fileExists(g_project.output)) {
@@ -1442,6 +1597,12 @@ static void runCommand() {
         return;
     }
     appendOutput("> " + g_project.output + "\n");
+    if (projectKind(g_project) == "win") {
+        bool ok = launchProcessDetached(quoteArg(g_project.output));
+        appendOutput(ok ? "Windows UI process launched\n" : "Failed to launch Windows UI process\n");
+        setStatus(ok ? "Windows UI launched" : "Windows UI launch failed");
+        return;
+    }
     std::string out;
     int rc = runProcessCapture(quoteArg(g_project.output), out);
     appendOutput(out);
@@ -2149,7 +2310,7 @@ static int selfTest() {
     if (!hasStatic || !hasString) return 9;
     char open = 0, close = 0;
     if (!autoPair('(', open, close) || open != '(' || close != ')') return 10;
-    if (templateCount() < 6) return 11;
+    if (templateCount() < 7) return 11;
     Project console;
     console.dir = "C:////demo";
     console.file = "C:////demo////demo.myclproj";
@@ -2163,6 +2324,18 @@ static int selfTest() {
     lib.output = "C:////demo////demo.lib";
     lib.sources.push_back("C:////demo////demo.cpp");
     if (libraryCommand(lib).find("lib.exe") == std::string::npos) return 13;
+    Project win;
+    win.dir = "C:////ui";
+    win.kind = "win";
+    win.output = "C:////ui////ui.exe";
+    win.sources.push_back("C:////ui////main.cpp");
+    win.resources.push_back("C:////ui////ui.rc");
+    std::string wcmd = winLinkCommand(win);
+    if (wcmd.find("-msvc-full") == std::string::npos ||
+        wcmd.find("/SUBSYSTEM:WINDOWS") == std::string::npos ||
+        wcmd.find("user32.lib") == std::string::npos ||
+        wcmd.find(".res") == std::string::npos) return 18;
+    if (templateOutputName("ui", "win") != "ui.exe") return 19;
     std::vector<std::string> ac = completionCandidates("int main(){ return 0; }", "in", false);
     bool hasAi = false;
     for (const auto& item : ac) if (item == "AI Complete...") hasAi = true;
