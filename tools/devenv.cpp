@@ -771,14 +771,53 @@ static std::string httpPostJson(const std::string& url, const std::string& key,
 }
 
 static int aiProviderIndex() {
-    return g_aiProviderMode == 1 ? 1 : 0;
+    if (g_aiProviderMode < 0 || g_aiProviderMode > 3) return 0;
+    return g_aiProviderMode;
+}
+
+static const char* aiProviderName(int index) {
+    static const char* names[] = {
+        "GitHub Copilot CLI", "OpenAI-compatible API", "GLM (Zhipu)", "Kimi (Moonshot)"
+    };
+    return names[index >= 0 && index <= 3 ? index : 0];
+}
+
+static const char* aiDefaultEndpoint(int index) {
+    static const char* endpoints[] = {
+        "",
+        "https://api.openai.com/v1/chat/completions",
+        "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+        "https://api.moonshot.cn/v1/chat/completions"
+    };
+    return endpoints[index >= 0 && index <= 3 ? index : 0];
+}
+
+static const char* aiDefaultModel(int index) {
+    static const char* models[] = {
+        "", "gpt-4o-mini", "glm-5.4", "kimi-k3.1-pro"
+    };
+    return models[index >= 0 && index <= 3 ? index : 0];
+}
+
+static const char* aiKeyEnv(int index) {
+    static const char* envs[] = {
+        "", "OPENAI_API_KEY", "GLM_API_KEY", "MOONSHOT_API_KEY"
+    };
+    return envs[index >= 0 && index <= 3 ? index : 0];
 }
 
 static void updateProviderButtonText() {
     if (!g_aiProvider) return;
-    SetWindowTextA(g_aiProvider, g_aiProviderMode == 0
-        ? "Provider: GitHub Copilot CLI"
-        : "Provider: OpenAI-compatible API");
+    char text[120];
+    _snprintf_s(text, sizeof text, _TRUNCATE, "Provider: %s", aiProviderName(aiProviderIndex()));
+    SetWindowTextA(g_aiProvider, text);
+}
+
+static void applyProviderPreset() {
+    int index = aiProviderIndex();
+    if (g_aiModel && index > 0) SetWindowTextA(g_aiModel, aiDefaultModel(index));
+    if (g_aiEndpoint && index > 0) SetWindowTextA(g_aiEndpoint, aiDefaultEndpoint(index));
+    updateProviderButtonText();
 }
 
 static std::string aiRequest(const std::string& prompt, bool codeOnly, int& rc) {
@@ -789,23 +828,42 @@ static std::string aiRequest(const std::string& prompt, bool codeOnly, int& rc) 
         rc = runProcessCapture(cmd, out);
         return out;
     }
+    int provider = aiProviderIndex();
     std::string key = editText(g_aiKey);
     if (key.empty()) {
-        const char* env = std::getenv("OPENAI_API_KEY");
+        const char* env = std::getenv(aiKeyEnv(provider));
         if (env) key = env;
+        if (key.empty() && provider == 2) {
+            env = std::getenv("ZHIPU_API_KEY");
+            if (env) key = env;
+        }
+        if (key.empty() && provider == 3) {
+            env = std::getenv("KIMI_API_KEY");
+            if (env) key = env;
+        }
     }
-    if (key.empty()) { rc = 2; return "API key is empty. Enter a key or set OPENAI_API_KEY."; }
+    if (key.empty()) {
+        rc = 2;
+        return "API key is empty. Enter a key or set " + std::string(aiKeyEnv(provider)) + ".";
+    }
     std::string model = editText(g_aiModel);
-    if (model.empty()) model = "gpt-4o-mini";
+    if (model.empty()) model = aiDefaultModel(provider);
     std::string endpoint = editText(g_aiEndpoint);
-    if (endpoint.empty()) endpoint = "https://api.openai.com/v1/chat/completions";
+    if (endpoint.empty()) endpoint = aiDefaultEndpoint(provider);
     std::string system = codeOnly
         ? "You are a C/C++ coding assistant. Return only the code fragment, no explanation and no markdown fences."
         : "You are a concise C/C++ coding assistant.";
     std::string body = "{\"model\":\"" + jsonEscape(model) +
         "\",\"messages\":[{\"role\":\"system\",\"content\":\"" + jsonEscape(system) +
-        "\"},{\"role\":\"user\",\"content\":\"" + jsonEscape(prompt) +
-        "\"}],\"temperature\":0.2}";
+        "\"},{\"role\":\"user\",\"content\":\"" + jsonEscape(prompt) + "\"}]";
+    if (provider == 2) {
+        body += ",\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"low\",";
+        body += "\"temperature\":1,\"top_p\":0.95}";
+    } else if (provider == 3) {
+        body += ",\"reasoning_effort\":\"low\"}";
+    } else {
+        body += ",\"temperature\":0.2}";
+    }
     appendOutput("> HTTP POST " + endpoint + " (model=" + model + ")\n");
     std::string response = httpPostJson(endpoint, key, body);
     std::string content = jsonStringField(response, "content");
@@ -1944,6 +2002,7 @@ static HMENU createMenu() {
     addOwnMenuItem(build, ID_CHECK, "Check Driver");
 
     HMENU ai = CreatePopupMenu();
+    addOwnMenuItem(ai, ID_AI_PROVIDER, "Switch Provider");
     addOwnMenuItem(ai, ID_AI_ASK, "Ask AI Agent");
     addOwnMenuItem(ai, ID_AI_EXPLAIN, "Explain Selection");
     addOwnMenuItem(ai, ID_AI_COMPLETE, "Complete with AI");
@@ -2263,9 +2322,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_AI_COMPLETE: aiComplete(); break;
         case ID_AI_RESET: aiReset(); break;
         case ID_AI_PROVIDER:
-            g_aiProviderMode = g_aiProviderMode == 0 ? 1 : 0;
-            updateProviderButtonText();
-            setStatus(g_aiProviderMode == 0 ? "AI provider: GitHub Copilot CLI" : "AI provider: OpenAI-compatible API");
+            g_aiProviderMode = (g_aiProviderMode + 1) % 4;
+            applyProviderPreset();
+            setStatus(std::string("AI provider: ") + aiProviderName(aiProviderIndex()));
             break;
         case ID_GIT_STATUS: gitStatusCommand(); break;
         case ID_GIT_COMMIT: gitCommitCommand(); break;
@@ -2545,6 +2604,10 @@ static int selfTest() {
     if (content != "hello\nworld") return 16;
     std::string cleaned = cleanCodeResponse("```cpp\nint x = 1;\n```");
     if (cleaned != "int x = 1;") return 17;
+    if (std::string(aiDefaultEndpoint(2)).find("bigmodel.cn") == std::string::npos) return 20;
+    if (std::string(aiDefaultEndpoint(3)).find("moonshot.cn") == std::string::npos) return 21;
+    if (std::string(aiDefaultModel(2)) != "glm-5.4") return 22;
+    if (std::string(aiDefaultModel(3)) != "kimi-k3.1-pro") return 23;
     std::printf("mycl devenv selftest OK\n");
     return 0;
 }

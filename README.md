@@ -209,9 +209,10 @@ document tabs, code editor, Output pane, and status bar. It supports:
   steps over it
 - Dark-only theme: owner-drawn menus/buttons/tabs, dark editor, Output pane
   and AI panel
-- AI Agent panel with provider selection: GitHub Copilot CLI or an
-  OpenAI-compatible HTTP API; API key, model and endpoint fields are local
-  only and can fall back to `OPENAI_API_KEY`
+- AI Agent panel with provider selection: GitHub Copilot CLI, OpenAI-compatible
+  HTTP API, GLM (Zhipu) and Kimi (Moonshot). Presets set endpoint/model; keys
+  are read from the password field or `OPENAI_API_KEY` / `GLM_API_KEY` /
+  `ZHIPU_API_KEY` / `MOONSHOT_API_KEY` / `KIMI_API_KEY`.
 - AI responses can directly replace the current selection or insert at the
   caret; AI-written ranges are italic with a green background
 - Reset button/menu undoes the last AI edit
@@ -261,7 +262,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 |-------|--------|
 | C++ feature audit (49 probes) | 49 / 49 |
 | Functional regression | 28 / 28 |
-| `cl` alias regression | 100 / 100 |
+| `cl` alias regression | 101 / 101 |
 | Concrete project acceptance | 7 / 7 |
 | Local IDE build/run API | pass |
 | Desktop devenv selftest | pass |
@@ -274,6 +275,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Release staging | pass |
 | Desktop IDE dark paint fix | pass |
 | Desktop IDE VS1 icon and dark chrome | pass |
+| Desktop IDE GLM/Kimi providers | pass |
 | Self-hosting | pass |
 | Local WDK headers | pass |
 
@@ -518,8 +520,10 @@ tools\start_devenv.bat
   类型、当前文档符号和常用 API；Enter/Tab 或双击插入
 - 自动补全成对符号：`(`、`[`、`{`、`"`、`'`；输入已有闭合符号时直接跳过
 - 全深色主题：自绘菜单/按钮/标签页，以及深色编辑区、输出窗格和 AI 面板
-- AI Agent 面板：可选择 GitHub Copilot CLI 或 OpenAI 兼容 HTTP API；支持
-  API Key、模型与 Endpoint 输入，未填写 Key 时使用 `OPENAI_API_KEY` 环境变量
+- AI Agent 面板：可选择 GitHub Copilot CLI、OpenAI 兼容 HTTP API、GLM（智谱）
+  或 Kimi（Moonshot）；预设自动填写 Endpoint/Model，API Key 取自输入框或
+  `OPENAI_API_KEY` / `GLM_API_KEY` / `ZHIPU_API_KEY` / `MOONSHOT_API_KEY` /
+  `KIMI_API_KEY` 环境变量
 - AI 响应可直接替换选中代码或在光标处插入；AI 修改显示为斜体绿底
 - Reset 按钮/菜单撤销最近一次 AI 修改
 - 补全候选中的 `AI Complete...` 调用 AI 介入补全，候选列表为灰色
@@ -567,7 +571,7 @@ mycl.exe -make -f Makefile.self self
 |--------|------|
 | C++ 特性审计（49 个探针）| 49 / 49 |
 | 功能回归 | 28 / 28 |
-| `cl` 参数回归 | 100 / 100 |
+| `cl` 参数回归 | 101 / 101 |
 | 具体工程验收 | 7 / 7 |
 | 本地 IDE 构建/运行 API | 通过 |
 | 桌面 devenv 自检 | 通过 |
@@ -580,6 +584,7 @@ mycl.exe -make -f Makefile.self self
 | Release 产物目录 | 通过 |
 | 桌面 IDE 深色绘制修复 | 通过 |
 | 桌面 IDE VS1 图标与深色外框 | 通过 |
+| 桌面 IDE GLM/Kimi Provider | 通过 |
 | 自举 | 通过 |
 | 本地 WDK 头文件 | 通过 |
 

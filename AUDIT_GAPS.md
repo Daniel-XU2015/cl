@@ -213,6 +213,12 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 标题栏改为自绘深色；菜单从工具栏 Menu 按钮弹出，避免系统亮色菜单条。
 - 原生亮色滚动条移除，滚轮/键盘仍可滚动；面板与编辑区保持深色。
 
+## devenv GLM/Kimi Provider
+- Provider 按钮与 AI 菜单循环切换 Copilot CLI / OpenAI-compatible / GLM / Kimi。
+- GLM 预设 https://open.bigmodel.cn/api/paas/v4/chat/completions + glm-5.4，启用 thinking 与低推理强度。
+- Kimi 预设 https://api.moonshot.cn/v1/chat/completions + kimi-k3.1-pro，省略固定 temperature。
+- API Key 支持输入框及 OPENAI_API_KEY / GLM_API_KEY / ZHIPU_API_KEY / MOONSHOT_API_KEY / KIMI_API_KEY 环境变量。
+
 ## 复现
 ```powershell
 cd mycl
