@@ -224,6 +224,10 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - AI 面板增加可见的 API Key 标签与 Key 按钮，点击后聚焦 API Key 输入框并全选。
 - API Key / Model / Endpoint / Prompt 均添加 WS_TABSTOP，可用 Tab 与鼠标聚焦输入。
 
+## devenv AI Prompt 占位符
+- Prompt 初始文字是占位符；取得焦点即清空，首次输入不会残留提示文字。
+- 清空后失焦会恢复占位符；aiAsk 会把占位符视为空输入。
+
 ## 复现
 ```powershell
 cd mycl

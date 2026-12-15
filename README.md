@@ -262,7 +262,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 |-------|--------|
 | C++ feature audit (49 probes) | 49 / 49 |
 | Functional regression | 28 / 28 |
-| `cl` alias regression | 102 / 102 |
+| `cl` alias regression | 103 / 103 |
 | Concrete project acceptance | 7 / 7 |
 | Local IDE build/run API | pass |
 | Desktop devenv selftest | pass |
@@ -277,6 +277,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop IDE VS1 icon and dark chrome | pass |
 | Desktop IDE GLM/Kimi providers | pass |
 | Desktop IDE AI input fix | pass |
+| Desktop IDE AI prompt placeholder | pass |
 | Self-hosting | pass |
 | Local WDK headers | pass |
 
@@ -572,7 +573,7 @@ mycl.exe -make -f Makefile.self self
 |--------|------|
 | C++ 特性审计（49 个探针）| 49 / 49 |
 | 功能回归 | 28 / 28 |
-| `cl` 参数回归 | 102 / 102 |
+| `cl` 参数回归 | 103 / 103 |
 | 具体工程验收 | 7 / 7 |
 | 本地 IDE 构建/运行 API | 通过 |
 | 桌面 devenv 自检 | 通过 |
@@ -587,6 +588,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 IDE VS1 图标与深色外框 | 通过 |
 | 桌面 IDE GLM/Kimi Provider | 通过 |
 | 桌面 IDE AI 输入修复 | 通过 |
+| 桌面 IDE Prompt 占位符 | 通过 |
 | 自举 | 通过 |
 | 本地 WDK 头文件 | 通过 |
 

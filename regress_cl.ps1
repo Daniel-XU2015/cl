@@ -203,6 +203,7 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     Ok "devenv no white chrome" ($devSrc -match "WS_POPUP \| WS_CLIPCHILDREN" -and $devSrc -match "ID_WIN_CLOSE" -and $devSrc -match "TrackPopupMenu" -and $devSrc -match "DarkMode_Explorer")
     Ok "devenv GLM/Kimi providers" ($devSrc -match "GLM \(Zhipu\)" -and $devSrc -match "Kimi \(Moonshot\)" -and $devSrc -match "bigmodel\.cn" -and $devSrc -match "moonshot\.cn" -and $devSrc -match "glm-5\.4" -and $devSrc -match "kimi-k3\.1-pro")
     Ok "devenv AI input fix" ($devSrc -match "ID_AI_FOCUS_KEY" -and $devSrc -match "g_aiKeyLabel" -and $devSrc -match "WM_COMMAND && g_hwnd" -and $devSrc -match "WS_TABSTOP")
+    Ok "devenv AI prompt placeholder" ($devSrc -match "kAiPromptPlaceholder" -and $devSrc -match "aiPromptText" -and $devSrc -match "EN_SETFOCUS")
     $issPath = Join-Path $PWD "installer\mycl_devenv.iss"
     if (Test-Path $issPath) {
         $iss = Get-Content $issPath -Raw

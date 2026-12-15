@@ -47,6 +47,7 @@ struct Doc {
 };
 
 static const char* kClassName = "MyclDevenvWindow";
+static const char* kAiPromptPlaceholder = "Ask the AI agent about this code...";
 static const int ID_TAB = 10;
 static const int ID_TREE = 11;
 static const int ID_OUTPUT = 12;
@@ -109,6 +110,7 @@ static HWND g_aiKey = nullptr;
 static HWND g_aiModel = nullptr;
 static HWND g_aiEndpoint = nullptr;
 static HWND g_aiPrompt = nullptr;
+static bool g_aiPromptPlaceholder = true;
 static HWND g_aiResponse = nullptr;
 static HWND g_aiButtons = nullptr;
 static HWND g_aiLabel = nullptr;
@@ -1740,8 +1742,14 @@ static std::string oneLine(std::string s) {
 }
 
 
+static std::string aiPromptText() {
+    std::string text = editText(g_aiPrompt);
+    if (g_aiPromptPlaceholder || text == kAiPromptPlaceholder) return std::string();
+    return text;
+}
+
 static void aiAsk(bool explain) {
-    std::string prompt = oneLine(editText(g_aiPrompt));
+    std::string prompt = oneLine(aiPromptText());
     std::string sel = selectedCode();
     if (!sel.empty() && prompt.find(sel) == std::string::npos)
         prompt += (prompt.empty() ? std::string() : " ") + "Selected code: " + oneLine(sel);
@@ -2297,7 +2305,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SendMessageA(g_aiEndpoint, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiPrompt, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiResponse, WM_SETFONT, (WPARAM)g_font, TRUE);
-        SendMessageA(g_aiPrompt, WM_SETTEXT, 0, (LPARAM)"Ask the AI agent about this code...");
+        SetWindowTextA(g_aiPrompt, kAiPromptPlaceholder);
+        g_aiPromptPlaceholder = true;
         TreeView_SetBkColor(g_tree, RGB(37, 37, 38));
         TreeView_SetTextColor(g_tree, RGB(212, 212, 212));
         SendMessageA(g_treeLabel, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -2378,6 +2387,31 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         "About", MB_ICONINFORMATION);
             break;
         default:
+            if (HIWORD(wParam) == EN_SETFOCUS && (HWND)lParam == g_aiPrompt) {
+                if (g_aiPromptPlaceholder) {
+                    g_aiPromptPlaceholder = false;
+                    SetWindowTextA(g_aiPrompt, "");
+                }
+                return 0;
+            }
+            if (HIWORD(wParam) == EN_CHANGE && (HWND)lParam == g_aiPrompt) {
+                std::string text = editText(g_aiPrompt);
+                if (g_aiPromptPlaceholder) {
+                    if (text != kAiPromptPlaceholder) {
+                        g_aiPromptPlaceholder = false;
+                        if (text.find(kAiPromptPlaceholder) == 0) {
+                            std::string rest = text.substr(std::strlen(kAiPromptPlaceholder));
+                            SetWindowTextA(g_aiPrompt, rest.c_str());
+                            SendMessageA(g_aiPrompt, EM_SETSEL, (WPARAM)rest.size(), (LPARAM)rest.size());
+                        }
+                    }
+                } else if (text.empty()) {
+                    g_aiPromptPlaceholder = true;
+                    SetWindowTextA(g_aiPrompt, kAiPromptPlaceholder);
+                    SendMessageA(g_aiPrompt, EM_SETSEL, 0, 0);
+                }
+                return 0;
+            }
             if (HIWORD(wParam) == EN_CHANGE) {
                 HWND edit = (HWND)lParam;
                 for (size_t i = 0; i < g_docs.size(); ++i) {
@@ -2632,6 +2666,7 @@ static int selfTest() {
     if (std::string(aiDefaultEndpoint(3)).find("moonshot.cn") == std::string::npos) return 21;
     if (std::string(aiDefaultModel(2)) != "glm-5.4") return 22;
     if (std::string(aiDefaultModel(3)) != "kimi-k3.1-pro") return 23;
+    if (std::string(kAiPromptPlaceholder).empty()) return 24;
     std::printf("mycl devenv selftest OK\n");
     return 0;
 }
