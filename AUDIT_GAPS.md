@@ -219,6 +219,11 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - Kimi 预设 https://api.moonshot.cn/v1/chat/completions + kimi-k3.1-pro，省略固定 temperature。
 - API Key 支持输入框及 OPENAI_API_KEY / GLM_API_KEY / ZHIPU_API_KEY / MOONSHOT_API_KEY / KIMI_API_KEY 环境变量。
 
+## devenv AI 输入修复
+- 工具栏与 AI 按钮容器现在把 WM_COMMAND 转发到主窗口，Ask/Apply/Key/Menu 等按钮可点击。
+- AI 面板增加可见的 API Key 标签与 Key 按钮，点击后聚焦 API Key 输入框并全选。
+- API Key / Model / Endpoint / Prompt 均添加 WS_TABSTOP，可用 Tab 与鼠标聚焦输入。
+
 ## 复现
 ```powershell
 cd mycl

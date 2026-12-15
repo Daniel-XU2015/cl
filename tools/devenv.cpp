@@ -88,6 +88,8 @@ static const int ID_AI_ENDPOINT = 25;
 static const int ID_AI_APPLY = 133;
 static const int ID_AI_COMPLETE = 134;
 static const int ID_AI_RESET = 135;
+static const int ID_AI_FOCUS_KEY = 136;
+static const int ID_AI_KEY_LABEL = 26;
 static const int ID_AI_PROMPT = 20;
 static const int ID_AI_RESPONSE = 21;
 static const int ID_EDIT_BASE = 1000;
@@ -101,6 +103,7 @@ static HWND g_treeLabel = nullptr;
 static HWND g_outputLabel = nullptr;
 static HWND g_toolbar = nullptr;
 static HWND g_aiProvider = nullptr;
+static HWND g_aiKeyLabel = nullptr;
 static int g_aiProviderMode = 0;
 static HWND g_aiKey = nullptr;
 static HWND g_aiModel = nullptr;
@@ -2003,6 +2006,7 @@ static HMENU createMenu() {
 
     HMENU ai = CreatePopupMenu();
     addOwnMenuItem(ai, ID_AI_PROVIDER, "Switch Provider");
+    addOwnMenuItem(ai, ID_AI_FOCUS_KEY, "Set API Key...");
     addOwnMenuItem(ai, ID_AI_ASK, "Ask AI Agent");
     addOwnMenuItem(ai, ID_AI_EXPLAIN, "Explain Selection");
     addOwnMenuItem(ai, ID_AI_COMPLETE, "Complete with AI");
@@ -2070,22 +2074,25 @@ static void layout() {
                centerW, outputH - labelH, TRUE);
     if (aiW > 0) {
         ShowWindow(g_aiLabel, SW_SHOW); ShowWindow(g_aiProvider, SW_SHOW);
-        ShowWindow(g_aiKey, SW_SHOW); ShowWindow(g_aiModel, SW_SHOW);
-        ShowWindow(g_aiEndpoint, SW_SHOW); ShowWindow(g_aiPrompt, SW_SHOW);
-        ShowWindow(g_aiResponse, SW_SHOW); ShowWindow(g_aiButtons, SW_SHOW);
+        ShowWindow(g_aiKeyLabel, SW_SHOW); ShowWindow(g_aiKey, SW_SHOW);
+        ShowWindow(g_aiModel, SW_SHOW); ShowWindow(g_aiEndpoint, SW_SHOW);
+        ShowWindow(g_aiPrompt, SW_SHOW); ShowWindow(g_aiResponse, SW_SHOW);
+        ShowWindow(g_aiButtons, SW_SHOW);
+        int aiTop = titlebarH + toolbarH + labelH;
         MoveWindow(g_aiLabel, w - aiW, toolbarH, aiW, labelH, TRUE);
-        MoveWindow(g_aiProvider, w - aiW, titlebarH + toolbarH + labelH, aiW, 24, TRUE);
-        MoveWindow(g_aiKey, w - aiW, titlebarH + toolbarH + labelH + 28, aiW, 24, TRUE);
-        MoveWindow(g_aiModel, w - aiW, titlebarH + toolbarH + labelH + 56, aiW / 2 - 2, 24, TRUE);
-        MoveWindow(g_aiEndpoint, w - aiW + aiW / 2 + 2, titlebarH + toolbarH + labelH + 56,
+        MoveWindow(g_aiProvider, w - aiW, aiTop, aiW, 24, TRUE);
+        MoveWindow(g_aiKeyLabel, w - aiW, aiTop + 28, aiW, 16, TRUE);
+        MoveWindow(g_aiKey, w - aiW, aiTop + 46, aiW, 24, TRUE);
+        MoveWindow(g_aiModel, w - aiW, aiTop + 74, aiW / 2 - 2, 24, TRUE);
+        MoveWindow(g_aiEndpoint, w - aiW + aiW / 2 + 2, aiTop + 74,
                    aiW / 2 - 2, 24, TRUE);
-        MoveWindow(g_aiPrompt, w - aiW, titlebarH + toolbarH + labelH + 84, aiW, 78, TRUE);
-        MoveWindow(g_aiButtons, w - aiW, toolbarH + labelH + 166, aiW, 30, TRUE);
-        MoveWindow(g_aiResponse, w - aiW, titlebarH + toolbarH + labelH + 200, aiW,
-                   h - toolbarH - statusH - labelH - 208, TRUE);
+        MoveWindow(g_aiPrompt, w - aiW, aiTop + 132, aiW, 70, TRUE);
+        MoveWindow(g_aiButtons, w - aiW, aiTop + 208, aiW, 30, TRUE);
+        MoveWindow(g_aiResponse, w - aiW, aiTop + 242, aiW,
+                   h - aiTop - 242 - statusH, TRUE);
     } else {
         ShowWindow(g_aiLabel, SW_HIDE); ShowWindow(g_aiProvider, SW_HIDE);
-        ShowWindow(g_aiKey, SW_HIDE); ShowWindow(g_aiModel, SW_HIDE);
+        ShowWindow(g_aiKeyLabel, SW_HIDE); ShowWindow(g_aiKey, SW_HIDE); ShowWindow(g_aiModel, SW_HIDE);
         ShowWindow(g_aiEndpoint, SW_HIDE); ShowWindow(g_aiPrompt, SW_HIDE);
         ShowWindow(g_aiResponse, SW_HIDE); ShowWindow(g_aiButtons, SW_HIDE);
     }
@@ -2100,6 +2107,10 @@ static void layout() {
 }
 
 static LRESULT CALLBACK ButtonBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_COMMAND && g_hwnd) {
+        SendMessageA(g_hwnd, WM_COMMAND, wParam, lParam);
+        return 0;
+    }
     if (msg == WM_DRAWITEM) {
         DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lParam;
         if (di && di->CtlType == ODT_BUTTON) {
@@ -2236,17 +2247,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_aiProvider = CreateWindowExA(0, "BUTTON", "Provider: GitHub Copilot CLI",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_PROVIDER, nullptr, nullptr);
+        g_aiKeyLabel = CreateWindowExA(0, "STATIC", "API Key:",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 16, hwnd,
+            (HMENU)(INT_PTR)ID_AI_KEY_LABEL, nullptr, nullptr);
         g_aiKey = CreateWindowExA(0, "EDIT", "",
-            WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_KEY, nullptr, nullptr);
         g_aiModel = CreateWindowExA(0, "EDIT", "gpt-4o-mini",
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_MODEL, nullptr, nullptr);
         g_aiEndpoint = CreateWindowExA(0, "EDIT", "https://api.openai.com/v1/chat/completions",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
             0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)ID_AI_ENDPOINT, nullptr, nullptr);
         g_aiPrompt = CreateWindowExA(0, "EDIT", "",
-            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL |
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL |
             ES_WANTRETURN, 0, 0, 100, 96, hwnd,
             (HMENU)(INT_PTR)ID_AI_PROMPT, nullptr, nullptr);
         g_aiResponse = CreateWindowExA(0, "EDIT", "",
@@ -2259,6 +2273,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         addButton(g_aiButtons, "Explain", ID_AI_EXPLAIN, 70, 70);
         addButton(g_aiButtons, "Apply", ID_AI_APPLY, 144, 62);
         addButton(g_aiButtons, "Reset", ID_AI_RESET, 210, 62);
+        addButton(g_aiButtons, "Key", ID_AI_FOCUS_KEY, 276, 58);
         subclassButtonBar(g_aiButtons, g_aiButtonsOldProc);
         g_status = CreateWindowExA(0, "STATIC", "Ready",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 24, hwnd,
@@ -2276,6 +2291,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SendMessageA(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_output, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiProvider, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiKeyLabel, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiKey, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiModel, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_aiEndpoint, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -2321,6 +2337,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_AI_APPLY: aiApply(); break;
         case ID_AI_COMPLETE: aiComplete(); break;
         case ID_AI_RESET: aiReset(); break;
+        case ID_AI_FOCUS_KEY:
+            if (g_aiKey) {
+                ShowWindow(g_aiKey, SW_SHOW);
+                SetFocus(g_aiKey);
+                SendMessageA(g_aiKey, EM_SETSEL, 0, -1);
+                setStatus("Type the API key in the API Key field");
+            }
+            break;
         case ID_AI_PROVIDER:
             g_aiProviderMode = (g_aiProviderMode + 1) % 4;
             applyProviderPreset();
