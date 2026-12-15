@@ -193,7 +193,14 @@ document tabs, code editor, Output pane, and status bar. It supports:
 - `.myclproj` projects with `.exe` and `.sys` modes
 - Build (F7), Clean, Run (F5), Check Driver
 - Ctrl+N / Ctrl+O / Ctrl+S accelerators
-- Build output and tool exit codes in the Output pane
+- Syntax-highlighted RichEdit editor for C/C++ keywords, types, comments,
+  strings and preprocessor lines
+- Dark-only theme: owner-drawn menus/buttons/tabs, dark editor, Output pane
+  and AI panel
+- AI Agent panel backed by `gh copilot` (`suggest`/`explain`) when the GitHub
+  CLI with Copilot is installed and authenticated; responses can be inserted
+  into the editor
+- Git panel and menu: Status, Commit... and Push through `git -C <repo> ...`
 - Offline operation through `toolchain/msvc-compat/cl.exe`
 
 This is a lightweight Visual Studio-style shell, not Visual Studio itself.
@@ -219,6 +226,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Concrete project acceptance | 7 / 7 |
 | Local IDE build/run API | pass |
 | Desktop devenv selftest | pass |
+| Desktop IDE highlight/dark/AI/Git checks | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -452,7 +460,11 @@ tools\start_devenv.bat
 - `.myclproj` 项目，`.exe` 与 `.sys` 两种模式
 - Build（F7）、Clean、Run（F5）、Check Driver
 - Ctrl+N / Ctrl+O / Ctrl+S 快捷键
-- 输出窗格显示构建结果与退出码
+- C/C++ RichEdit 语法高亮：关键字、类型、注释、字符串、预处理行
+- 全深色主题：自绘菜单/按钮/标签页，以及深色编辑区、输出窗格和 AI 面板
+- AI Agent 面板：本机安装并登录 GitHub CLI + Copilot 后，通过
+  `gh copilot suggest` / `gh copilot explain` 工作；结果可插入编辑器
+- Git 菜单：Status、Commit...、Push，通过 `git -C <repo> ...` 执行
 - 通过 `toolchain/msvc-compat/cl.exe` 离线工作
 
 这是轻量级 Visual Studio 风格外壳，不是 Visual Studio 本身；项目格式和编辑器
@@ -477,6 +489,7 @@ mycl.exe -make -f Makefile.self self
 | 具体工程验收 | 7 / 7 |
 | 本地 IDE 构建/运行 API | 通过 |
 | 桌面 devenv 自检 | 通过 |
+| 桌面 IDE 高亮/深色/AI/Git 检查 | 通过 |
 | 自举 | 通过 |
 
 ```powershell

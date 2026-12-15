@@ -1,10 +1,13 @@
 // devenv.cpp - offline Visual Studio-style desktop IDE for mycl.
 // Pure Win32/C++, no Qt/WPF. Builds through toolchain/msvc-compat/cl.exe.
 #define WIN32_LEAN_AND_MEAN
+#define WINVER 0x0600
+#define _WIN32_WINNT 0x0600
 #define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <richedit.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -50,6 +53,16 @@ static const int ID_REBUILD = 111;
 static const int ID_RUN = 112;
 static const int ID_CHECK = 113;
 static const int ID_ABOUT = 120;
+static const int ID_AI_ASK = 130;
+static const int ID_AI_EXPLAIN = 131;
+static const int ID_AI_INSERT = 132;
+static const int ID_GIT_STATUS = 140;
+static const int ID_GIT_COMMIT = 141;
+static const int ID_GIT_PUSH = 142;
+static const int ID_INPUT_OK = 900;
+static const int ID_INPUT_CANCEL = 901;
+static const int ID_AI_PROMPT = 20;
+static const int ID_AI_RESPONSE = 21;
 static const int ID_EDIT_BASE = 1000;
 
 static HWND g_hwnd = nullptr;
@@ -60,9 +73,20 @@ static HWND g_status = nullptr;
 static HWND g_treeLabel = nullptr;
 static HWND g_outputLabel = nullptr;
 static HWND g_toolbar = nullptr;
+static HWND g_aiPrompt = nullptr;
+static HWND g_aiResponse = nullptr;
+static HWND g_aiButtons = nullptr;
+static HWND g_aiLabel = nullptr;
+static HWND g_inputWindow = nullptr;
+static HWND g_inputEdit = nullptr;
+static bool g_inputDone = false;
+static std::string g_inputResult;
+static HMODULE g_richEd = nullptr;
 static HFONT g_font = nullptr;
 static HBRUSH g_editBg = nullptr;
 static HBRUSH g_panelBg = nullptr;
+static HBRUSH g_accentBg = nullptr;
+static std::vector<std::string*> g_menuTexts;
 static HACCEL g_accel = nullptr;
 static Project g_project;
 static std::vector<Doc> g_docs;
@@ -208,7 +232,135 @@ static std::string projectContent(const Project& p) {
 }
 
 static std::string quoteArg(const std::string& s) {
-    return "\"" + s + "\"";
+    std::string escaped;
+    for (char c : s) {
+        if (c == '"') escaped += "\\\"";
+        else escaped += c;
+    }
+    return "\"" + escaped + "\"";
+}
+
+static bool isIdentChar(char c) {
+    return std::isalnum((unsigned char)c) || c == '_';
+}
+
+static bool isCppKeyword(const std::string& w) {
+    static const char* words[] = {
+        "auto","break","case","catch","char","class","const","constexpr","continue",
+        "default","delete","do","double","else","enum","explicit","export","extern",
+        "false","float","for","friend","goto","if","inline","int","long","mutable",
+        "namespace","new","nullptr","operator","private","protected","public","register",
+        "return","short","signed","sizeof","static","struct","switch","template","this",
+        "throw","true","try","typedef","typename","union","unsigned","using","virtual",
+        "void","volatile","wchar_t","while","bool","concept","requires"
+    };
+    for (const char* k : words) if (w == k) return true;
+    return false;
+}
+
+static bool isCppType(const std::string& w) {
+    static const char* words[] = {
+        "string","wstring","vector","unordered_map","map","unique_ptr","shared_ptr",
+        "NTSTATUS","PVOID","ULONG","UNICODE_STRING","PDRIVER_OBJECT","WDFDRIVER",
+        "PWDFDEVICE_INIT","DWORD","HANDLE","BOOL","SIZE_T","GUID"
+    };
+    for (const char* k : words) if (w == k) return true;
+    return false;
+}
+
+static void colorRange(HWND edit, long begin, long end, COLORREF color) {
+    if (end < begin) return;
+    SendMessageA(edit, EM_SETSEL, (WPARAM)begin, (LPARAM)end);
+    CHARFORMATA cf;
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    cf.dwMask = CFM_COLOR;
+    cf.crTextColor = color;
+    SendMessageA(edit, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+}
+
+static void highlightCode(HWND edit) {
+    if (!edit) return;
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageA(edit, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    int len = GetWindowTextLengthA(edit);
+    std::string text((size_t)len, 0);
+    if (len > 0) GetWindowTextA(edit, &text[0], len + 1);
+    SendMessageA(edit, WM_SETREDRAW, FALSE, 0);
+    colorRange(edit, 0, len, RGB(212, 212, 212));
+    size_t i = 0;
+    while (i < text.size()) {
+        unsigned char c = (unsigned char)text[i];
+        if (std::isspace(c)) { ++i; continue; }
+        if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+            size_t b = i;
+            i += 2;
+            while (i < text.size() && text[i] != '\n') ++i;
+            colorRange(edit, (long)b, (long)i, RGB(106, 153, 85));
+            continue;
+        }
+        if (c == '/' && i + 1 < text.size() && text[i + 1] == '*') {
+            size_t b = i;
+            i += 2;
+            while (i + 1 < text.size() && !(text[i] == '*' && text[i + 1] == '/')) ++i;
+            if (i + 1 < text.size()) i += 2;
+            colorRange(edit, (long)b, (long)i, RGB(106, 153, 85));
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            size_t b = i;
+            char quote = (char)c;
+            ++i;
+            while (i < text.size()) {
+                if (text[i] == '\\' && i + 1 < text.size()) { i += 2; continue; }
+                if (text[i] == quote) { ++i; break; }
+                ++i;
+            }
+            colorRange(edit, (long)b, (long)i, RGB(206, 145, 120));
+            continue;
+        }
+        if (c == '#') {
+            size_t b = i;
+            while (i < text.size() && text[i] != '\n') ++i;
+            colorRange(edit, (long)b, (long)i, RGB(197, 134, 192));
+            continue;
+        }
+        if (std::isdigit(c) || (c == '.' && i + 1 < text.size() && std::isdigit((unsigned char)text[i + 1]))) {
+            size_t b = i;
+            while (i < text.size() && (std::isalnum((unsigned char)text[i]) ||
+                   text[i] == '.' || text[i] == '_')) ++i;
+            colorRange(edit, (long)b, (long)i, RGB(181, 206, 168));
+            continue;
+        }
+        if (std::isalpha(c) || c == '_') {
+            size_t b = i;
+            while (i < text.size() && isIdentChar(text[i])) ++i;
+            std::string word = text.substr(b, i - b);
+            COLORREF color = RGB(212, 212, 212);
+            if (isCppKeyword(word)) color = RGB(86, 156, 214);
+            else if (isCppType(word)) color = RGB(78, 201, 176);
+            else {
+                size_t j = i;
+                while (j < text.size() && std::isspace((unsigned char)text[j])) ++j;
+                if (j < text.size() && text[j] == '(') color = RGB(220, 220, 170);
+            }
+            colorRange(edit, (long)b, (long)i, color);
+            continue;
+        }
+        size_t b = i++;
+        colorRange(edit, (long)b, (long)i, RGB(212, 212, 212));
+    }
+    SendMessageA(edit, EM_SETSEL, (WPARAM)selStart, (LPARAM)selEnd);
+    SendMessageA(edit, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(edit, nullptr, TRUE);
+}
+
+static std::string copilotCommand(const std::string& prompt, bool explain) {
+    return std::string("gh copilot ") + (explain ? "explain " : "suggest ") + quoteArg(prompt);
+}
+
+static std::string gitCommand(const std::string& subcommand) {
+    return "git -C " + quoteArg(g_repo.empty() ? std::string(".") : g_repo) + " " + subcommand;
 }
 
 static std::string buildCommand(const Project& p, const std::string& cl) {
@@ -222,7 +374,7 @@ static std::string buildCommand(const Project& p, const std::string& cl) {
 }
 
 static void setStatus(const std::string& text) {
-    if (g_status) SendMessageA(g_status, SB_SETTEXTA, 0, (LPARAM)text.c_str());
+    if (g_status) SetWindowTextA(g_status, text.c_str());
 }
 
 static void appendOutput(const std::string& text) {
@@ -362,19 +514,21 @@ static void openFile(const std::string& path, bool activate = true) {
     Doc doc;
     doc.path = path;
     doc.title = path.empty() ? "Untitled.cpp" : baseName(path);
-    doc.edit = CreateWindowExA(0, "EDIT", "",
-        WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL |
-        WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN,
+    doc.edit = CreateWindowExA(0, RICHEDIT_CLASSA, "",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_MULTILINE | ES_AUTOVSCROLL |
+        ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN,
         0, 0, 100, 100, g_tab, (HMENU)(INT_PTR)(ID_EDIT_BASE + (int)g_docs.size()),
         nullptr, nullptr);
     SendMessageA(doc.edit, WM_SETFONT, (WPARAM)g_font, TRUE);
     SendMessageA(doc.edit, EM_LIMITTEXT, 4 * 1024 * 1024, 0);
+    SendMessageA(doc.edit, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
     std::string text;
     if (!path.empty() && readAll(path, text)) {
         doc.loading = true;
         SetWindowTextA(doc.edit, text.c_str());
         doc.loading = false;
     }
+    highlightCode(doc.edit);
     doc.tab = (int)g_docs.size();
     TCITEMA item;
     memset(&item, 0, sizeof item);
@@ -589,34 +743,258 @@ static void checkCommand() {
     appendOutput("Check exit=" + std::to_string(rc) + "\n");
 }
 
+static std::string editText(HWND edit) {
+    if (!edit) return std::string();
+    int len = GetWindowTextLengthA(edit);
+    std::string text((size_t)len, 0);
+    if (len > 0) GetWindowTextA(edit, &text[0], len + 1);
+    return text;
+}
+
+static std::string selectedCode() {
+    if (g_active < 0 || g_active >= (int)g_docs.size()) return std::string();
+    HWND edit = g_docs[g_active].edit;
+    DWORD a = 0, b = 0;
+    SendMessageA(edit, EM_GETSEL, (WPARAM)&a, (LPARAM)&b);
+    if (a == b) return std::string();
+    std::string all = editText(edit);
+    if (a >= all.size()) return std::string();
+    size_t end = b > all.size() ? all.size() : (size_t)b;
+    return all.substr((size_t)a, end - (size_t)a);
+}
+
+static std::string oneLine(std::string s) {
+    for (char& c : s) if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    return s;
+}
+
+static void appendToEditor(HWND edit, const std::string& text) {
+    if (!edit) return;
+    SendMessageA(edit, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
+    SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)text.c_str());
+}
+
+static void aiAsk(bool explain) {
+    std::string prompt = oneLine(editText(g_aiPrompt));
+    std::string sel = selectedCode();
+    if (prompt.empty()) {
+        if (explain) prompt = sel.empty() ? "Explain this C/C++ code" : "Explain this C/C++ code: " + oneLine(sel);
+        else prompt = sel.empty() ? "Suggest an improvement for this C/C++ code" : "Suggest an improvement for this C/C++ code: " + oneLine(sel);
+    }
+    std::string cmd = copilotCommand(prompt, explain);
+    appendOutput("> " + cmd + "\n");
+    std::string out;
+    int rc = runProcessCapture(cmd, out);
+    SetWindowTextA(g_aiResponse, out.c_str());
+    appendOutput(out);
+    appendOutput("\nAI Agent exit=" + std::to_string(rc) + "\n");
+    setStatus(rc == 0 ? "AI Agent response ready" : "AI Agent failed; check gh copilot login");
+}
+
+static void aiInsert() {
+    if (g_active < 0) return;
+    std::string response = editText(g_aiResponse);
+    if (response.empty()) return;
+    appendToEditor(g_docs[g_active].edit, "\n" + response + "\n");
+    g_docs[g_active].dirty = true;
+    updateTabTitle((size_t)g_active);
+    highlightCode(g_docs[g_active].edit);
+    setStatus("AI response inserted");
+}
+
+static void gitStatusCommand() {
+    std::string cmd = gitCommand("status --short");
+    appendOutput("> " + cmd + "\n");
+    std::string out;
+    int rc = runProcessCapture(cmd, out);
+    appendOutput(out);
+    appendOutput("\ngit status exit=" + std::to_string(rc) + "\n");
+}
+
+static LRESULT CALLBACK InputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+static std::string inputBox(const std::string& title, const std::string& label) {
+    (void)label;
+    WNDCLASSEXA wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = InputWndProc;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)GetStockObject(DKGRAY_BRUSH);
+    wc.lpszClassName = "MyclInputBox";
+    RegisterClassExA(&wc);
+    RECT pr;
+    GetWindowRect(g_hwnd, &pr);
+    int x = pr.left + (pr.right - pr.left - 460) / 2;
+    int y = pr.top + (pr.bottom - pr.top - 170) / 2;
+    g_inputResult.clear();
+    g_inputDone = false;
+    HWND w = CreateWindowExA(WS_EX_DLGMODALFRAME, "MyclInputBox", title.c_str(),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+        x, y, 460, 170, g_hwnd, nullptr, GetModuleHandleA(nullptr), nullptr);
+    if (!w) return std::string();
+    g_inputWindow = w;
+    ShowWindow(w, SW_SHOW);
+    SetFocus(g_inputEdit);
+    MSG msg;
+    while (!g_inputDone && GetMessageA(&msg, nullptr, 0, 0)) {
+        if (msg.hwnd == w || IsChild(w, msg.hwnd)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+    }
+    DestroyWindow(w);
+    g_inputWindow = nullptr;
+    return g_inputResult;
+}
+
+static LRESULT CALLBACK InputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE: {
+        CreateWindowExA(0, "STATIC", "Commit message:", WS_CHILD | WS_VISIBLE | SS_LEFT,
+            12, 14, 400, 22, hwnd, nullptr, nullptr, nullptr);
+        g_inputEdit = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_BORDER |
+            ES_AUTOHSCROLL, 12, 42, 436, 26, hwnd, nullptr, nullptr, nullptr);
+        SendMessageA(g_inputEdit, WM_SETFONT, (WPARAM)g_font, TRUE);
+        CreateWindowExA(0, "BUTTON", "Commit", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            292, 86, 74, 28, hwnd, (HMENU)(INT_PTR)ID_INPUT_OK, nullptr, nullptr);
+        CreateWindowExA(0, "BUTTON", "Cancel", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            374, 86, 74, 28, hwnd, (HMENU)(INT_PTR)ID_INPUT_CANCEL, nullptr, nullptr);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wParam) == ID_INPUT_OK) {
+            g_inputResult = editText(g_inputEdit);
+            g_inputDone = true;
+            return 0;
+        }
+        if (LOWORD(wParam) == ID_INPUT_CANCEL) { g_inputDone = true; return 0; }
+        return 0;
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lParam;
+        if (di->CtlType == ODT_BUTTON) {
+            FillRect(di->hDC, &di->rcItem, g_panelBg);
+            SetTextColor(di->hDC, RGB(212, 212, 212));
+            SetBkMode(di->hDC, TRANSPARENT);
+            char text[80];
+            GetWindowTextA(di->hwndItem, text, sizeof text);
+            DrawTextA(di->hDC, text, -1, &di->rcItem,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)wParam, RGB(212, 212, 212));
+        SetBkColor((HDC)wParam, RGB(30, 30, 30));
+        return (LRESULT)g_editBg;
+    case WM_CLOSE:
+        g_inputDone = true;
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static void gitCommitCommand() {
+    if (!saveAll()) return;
+    std::string message = inputBox("Git Commit", "Commit message");
+    if (message.empty()) return;
+    std::string addCmd = gitCommand("add -A");
+    appendOutput("> " + addCmd + "\n");
+    std::string out;
+    runProcessCapture(addCmd, out);
+    appendOutput(out);
+    std::string cmd = gitCommand("commit -m " + quoteArg(oneLine(message)));
+    appendOutput("> " + cmd + "\n");
+    int rc = runProcessCapture(cmd, out);
+    appendOutput(out);
+    appendOutput("\ngit commit exit=" + std::to_string(rc) + "\n");
+    setStatus(rc == 0 ? "Git commit complete" : "Git commit failed");
+}
+
+static void gitPushCommand() {
+    std::string cmd = gitCommand("push");
+    appendOutput("> " + cmd + "\n");
+    std::string out;
+    int rc = runProcessCapture(cmd, out);
+    appendOutput(out);
+    appendOutput("\ngit push exit=" + std::to_string(rc) + "\n");
+}
+
+static char* menuText(const char* text) {
+    std::string* p = new std::string(text);
+    g_menuTexts.push_back(p);
+    return (char*)p->c_str();
+}
+
+static void addOwnMenuItem(HMENU menu, UINT id, const char* text) {
+    MENUITEMINFOA mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    mi.fMask = MIIM_ID | MIIM_TYPE | MIIM_DATA;
+    mi.fType = MFT_OWNERDRAW;
+    mi.wID = id;
+    mi.dwItemData = (ULONG_PTR)menuText(text);
+    InsertMenuItemA(menu, GetMenuItemCount(menu), TRUE, &mi);
+}
+
+static void addOwnPopup(HMENU parent, HMENU popup, const char* text) {
+    MENUITEMINFOA mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    mi.fMask = MIIM_SUBMENU | MIIM_TYPE | MIIM_DATA;
+    mi.fType = MFT_OWNERDRAW;
+    mi.hSubMenu = popup;
+    mi.dwItemData = (ULONG_PTR)menuText(text);
+    InsertMenuItemA(parent, GetMenuItemCount(parent), TRUE, &mi);
+}
+
 static HMENU createMenu() {
     HMENU menu = CreateMenu();
     HMENU file = CreatePopupMenu();
-    AppendMenuA(file, MF_STRING, ID_NEW_PROJECT, "New Project\tCtrl+N");
-    AppendMenuA(file, MF_STRING, ID_NEW_SOURCE, "New Source");
+    addOwnMenuItem(file, ID_NEW_PROJECT, "New Project\tCtrl+N");
+    addOwnMenuItem(file, ID_NEW_SOURCE, "New Source");
     AppendMenuA(file, MF_SEPARATOR, 0, nullptr);
-    AppendMenuA(file, MF_STRING, ID_OPEN, "Open...\tCtrl+O");
-    AppendMenuA(file, MF_STRING, ID_SAVE, "Save\tCtrl+S");
-    AppendMenuA(file, MF_STRING, ID_SAVE_AS, "Save As...");
-    AppendMenuA(file, MF_STRING, ID_CLOSE, "Close Document");
+    addOwnMenuItem(file, ID_OPEN, "Open...\tCtrl+O");
+    addOwnMenuItem(file, ID_SAVE, "Save\tCtrl+S");
+    addOwnMenuItem(file, ID_SAVE_AS, "Save As...");
+    addOwnMenuItem(file, ID_CLOSE, "Close Document");
     AppendMenuA(file, MF_SEPARATOR, 0, nullptr);
-    AppendMenuA(file, MF_STRING, ID_EXIT, "Exit");
+    addOwnMenuItem(file, ID_EXIT, "Exit");
+
     HMENU build = CreatePopupMenu();
-    AppendMenuA(build, MF_STRING, ID_BUILD, "Build\tF7");
-    AppendMenuA(build, MF_STRING, ID_REBUILD, "Clean");
-    AppendMenuA(build, MF_STRING, ID_RUN, "Run\tF5");
-    AppendMenuA(build, MF_STRING, ID_CHECK, "Check Driver");
+    addOwnMenuItem(build, ID_BUILD, "Build\tF7");
+    addOwnMenuItem(build, ID_REBUILD, "Clean");
+    addOwnMenuItem(build, ID_RUN, "Run\tF5");
+    addOwnMenuItem(build, ID_CHECK, "Check Driver");
+
+    HMENU ai = CreatePopupMenu();
+    addOwnMenuItem(ai, ID_AI_ASK, "Ask Copilot");
+    addOwnMenuItem(ai, ID_AI_EXPLAIN, "Explain Selection");
+    addOwnMenuItem(ai, ID_AI_INSERT, "Insert Response");
+
+    HMENU git = CreatePopupMenu();
+    addOwnMenuItem(git, ID_GIT_STATUS, "Status");
+    addOwnMenuItem(git, ID_GIT_COMMIT, "Commit...");
+    addOwnMenuItem(git, ID_GIT_PUSH, "Push");
+
     HMENU help = CreatePopupMenu();
-    AppendMenuA(help, MF_STRING, ID_ABOUT, "About");
-    AppendMenuA(menu, MF_POPUP, (UINT_PTR)file, "File");
-    AppendMenuA(menu, MF_POPUP, (UINT_PTR)build, "Build");
-    AppendMenuA(menu, MF_POPUP, (UINT_PTR)help, "Help");
+    addOwnMenuItem(help, ID_ABOUT, "About");
+
+    addOwnPopup(menu, file, "File");
+    addOwnPopup(menu, build, "Build");
+    addOwnPopup(menu, ai, "AI Agent");
+    addOwnPopup(menu, git, "Git");
+    addOwnPopup(menu, help, "Help");
     return menu;
 }
 
 static HWND addButton(HWND parent, const char* text, int id, int x, int w) {
-    return CreateWindowExA(0, "BUTTON", text, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                           x, 2, w, 28, parent, (HMENU)(INT_PTR)id, nullptr, nullptr);
+    return CreateWindowExA(0, "BUTTON", text,
+        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+        x, 2, w, 28, parent, (HMENU)(INT_PTR)id, nullptr, nullptr);
 }
 
 static void createToolbar(HWND parent) {
@@ -626,6 +1004,8 @@ static void createToolbar(HWND parent) {
     addButton(parent, "Build F7", ID_BUILD, 240, 82);
     addButton(parent, "Run F5", ID_RUN, 328, 72);
     addButton(parent, "Check .sys", ID_CHECK, 406, 92);
+    addButton(parent, "AI Ask", ID_AI_ASK, 504, 68);
+    addButton(parent, "Git Commit", ID_GIT_COMMIT, 578, 92);
 }
 
 static void layout() {
@@ -634,13 +1014,29 @@ static void layout() {
     GetClientRect(g_hwnd, &rc);
     int w = rc.right, h = rc.bottom;
     int toolbarH = 34, statusH = 24, outputH = 180, sideW = 240, labelH = 22;
+    int aiW = w >= 1100 ? 380 : 320;
+    int centerW = w - sideW - aiW;
+    if (centerW < 320) { aiW = 280; centerW = w - sideW - aiW; }
+    if (centerW < 240) { aiW = 0; centerW = w - sideW; }
     if (g_toolbar) MoveWindow(g_toolbar, 0, 0, w, toolbarH, TRUE);
     MoveWindow(g_treeLabel, 0, toolbarH, sideW, labelH, TRUE);
     MoveWindow(g_tree, 0, toolbarH + labelH, sideW, h - toolbarH - statusH - labelH, TRUE);
-    MoveWindow(g_tab, sideW, toolbarH, w - sideW, h - toolbarH - statusH - outputH, TRUE);
-    MoveWindow(g_outputLabel, sideW, h - statusH - outputH, w - sideW, labelH, TRUE);
+    MoveWindow(g_tab, sideW, toolbarH, centerW, h - toolbarH - statusH - outputH, TRUE);
+    MoveWindow(g_outputLabel, sideW, h - statusH - outputH, centerW, labelH, TRUE);
     MoveWindow(g_output, sideW, h - statusH - outputH + labelH,
-               w - sideW, outputH - labelH, TRUE);
+               centerW, outputH - labelH, TRUE);
+    if (aiW > 0) {
+        ShowWindow(g_aiLabel, SW_SHOW); ShowWindow(g_aiPrompt, SW_SHOW);
+        ShowWindow(g_aiResponse, SW_SHOW); ShowWindow(g_aiButtons, SW_SHOW);
+        MoveWindow(g_aiLabel, w - aiW, toolbarH, aiW, labelH, TRUE);
+        MoveWindow(g_aiPrompt, w - aiW, toolbarH + labelH, aiW, 78, TRUE);
+        MoveWindow(g_aiButtons, w - aiW, toolbarH + labelH + 82, aiW, 30, TRUE);
+        MoveWindow(g_aiResponse, w - aiW, toolbarH + labelH + 116, aiW,
+                   h - toolbarH - statusH - labelH - 124, TRUE);
+    } else {
+        ShowWindow(g_aiLabel, SW_HIDE); ShowWindow(g_aiPrompt, SW_HIDE);
+        ShowWindow(g_aiResponse, SW_HIDE); ShowWindow(g_aiButtons, SW_HIDE);
+    }
     MoveWindow(g_status, 0, h - statusH, w, statusH, TRUE);
     for (size_t i = 0; i < g_docs.size(); ++i) {
         RECT tr;
@@ -660,6 +1056,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             CLEARTYPE_QUALITY, FIXED_PITCH, "Consolas");
         g_editBg = CreateSolidBrush(RGB(30, 30, 30));
         g_panelBg = CreateSolidBrush(RGB(37, 37, 38));
+        g_accentBg = CreateSolidBrush(RGB(0, 122, 204));
         SetMenu(hwnd, createMenu());
         {
             ACCEL accels[] = {
@@ -667,7 +1064,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 { FCONTROL, 'O', ID_OPEN },
                 { FCONTROL, 'S', ID_SAVE },
                 { 0, VK_F5, ID_RUN },
-                { 0, VK_F7, ID_BUILD }
+                { 0, VK_F7, ID_BUILD },
+                { FCONTROL, 'K', ID_AI_ASK }
             };
             g_accel = CreateAcceleratorTableA(accels, sizeof accels / sizeof accels[0]);
         }
@@ -689,16 +1087,36 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
             WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN, 0, 0, 100, 100, hwnd,
             (HMENU)(INT_PTR)ID_OUTPUT, nullptr, nullptr);
-        g_status = CreateWindowExA(0, STATUSCLASSNAMEA, "Ready",
-            WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 100, 24, hwnd,
+        g_aiLabel = CreateWindowExA(0, "STATIC", " AI Agent (GitHub Copilot)",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 20, hwnd, nullptr, nullptr, nullptr);
+        g_aiPrompt = CreateWindowExA(0, "EDIT", "",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL |
+            WS_VSCROLL | ES_WANTRETURN, 0, 0, 100, 96, hwnd,
+            (HMENU)(INT_PTR)ID_AI_PROMPT, nullptr, nullptr);
+        g_aiResponse = CreateWindowExA(0, "EDIT", "",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_READONLY |
+            ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL, 0, 0, 100, 100, hwnd,
+            (HMENU)(INT_PTR)ID_AI_RESPONSE, nullptr, nullptr);
+        g_aiButtons = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
+            0, 0, 100, 30, hwnd, nullptr, nullptr, nullptr);
+        addButton(g_aiButtons, "Ask", ID_AI_ASK, 4, 82);
+        addButton(g_aiButtons, "Explain", ID_AI_EXPLAIN, 92, 82);
+        addButton(g_aiButtons, "Insert", ID_AI_INSERT, 180, 82);
+        g_status = CreateWindowExA(0, "STATIC", "Ready",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 24, hwnd,
             nullptr, nullptr, nullptr);
         SendMessageA(g_tree, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_output, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiPrompt, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiResponse, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiPrompt, WM_SETTEXT, 0, (LPARAM)"Ask Copilot about this code...");
         TreeView_SetBkColor(g_tree, RGB(37, 37, 38));
         TreeView_SetTextColor(g_tree, RGB(212, 212, 212));
         SendMessageA(g_treeLabel, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageA(g_outputLabel, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_aiLabel, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageA(g_status, WM_SETFONT, (WPARAM)g_font, TRUE);
         detectRoot();
         refreshTree();
         setStatus("Ready - " + g_cl);
@@ -722,6 +1140,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_REBUILD: buildCommand(true); break;
         case ID_RUN: runCommand(); break;
         case ID_CHECK: checkCommand(); break;
+        case ID_AI_ASK: aiAsk(false); break;
+        case ID_AI_EXPLAIN: aiAsk(true); break;
+        case ID_AI_INSERT: aiInsert(); break;
+        case ID_GIT_STATUS: gitStatusCommand(); break;
+        case ID_GIT_COMMIT: gitCommitCommand(); break;
+        case ID_GIT_PUSH: gitPushCommand(); break;
         case ID_ABOUT:
             MessageBoxA(hwnd, "mycl devenv\nOffline Visual Studio-style IDE\nPure Win32/C++",
                         "About", MB_ICONINFORMATION);
@@ -735,6 +1159,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             g_docs[i].dirty = true;
                             updateTabTitle(i);
                         }
+                        highlightCode(edit);
                         break;
                     }
                 }
@@ -744,6 +1169,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     case WM_NOTIFY: {
         NMHDR* hdr = (NMHDR*)lParam;
+        if (hdr->code == NM_CUSTOMDRAW && hdr->hwndFrom == g_tab) {
+            NMCUSTOMDRAW* cd = (NMCUSTOMDRAW*)lParam;
+            if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+                bool selected = (cd->uItemState & CDIS_SELECTED) != 0;
+                FillRect(cd->hdc, &cd->rc, selected ? g_accentBg : g_panelBg);
+                SetTextColor(cd->hdc, RGB(212, 212, 212));
+                SetBkMode(cd->hdc, TRANSPARENT);
+                TCITEMA item;
+                char text[260];
+                memset(&item, 0, sizeof item);
+                memset(text, 0, sizeof text);
+                item.mask = TCIF_TEXT;
+                item.pszText = text;
+                item.cchTextMax = sizeof text;
+                if (TabCtrl_GetItem(g_tab, (int)cd->dwItemSpec, &item))
+                    DrawTextA(cd->hdc, text, -1, &cd->rc,
+                              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                return CDRF_SKIPDEFAULT;
+            }
+        }
         if (hdr->code == TCN_SELCHANGE && hdr->hwndFrom == g_tab) {
             int i = TabCtrl_GetCurSel(g_tab);
             for (size_t k = 0; k < g_docs.size(); ++k)
@@ -755,6 +1201,55 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 openFile(g_treePaths[(size_t)ia->lParam - 1]);
         }
         return 0;
+    }
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT* mi = (MEASUREITEMSTRUCT*)lParam;
+        if (mi->CtlType == ODT_MENU && mi->itemData) {
+            HDC dc = GetDC(nullptr);
+            SIZE sz;
+            std::string text((char*)mi->itemData);
+            std::string clean = text;
+            size_t tab = clean.find('\t');
+            if (tab != std::string::npos) clean = clean.substr(0, tab);
+            GetTextExtentPoint32A(dc, clean.c_str(), (int)clean.size(), &sz);
+            ReleaseDC(nullptr, dc);
+            mi->itemWidth = sz.cx + 32;
+            mi->itemHeight = sz.cy + 8;
+        }
+        return TRUE;
+    }
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lParam;
+        if (di->CtlType == ODT_MENU) {
+            bool selected = (di->itemState & ODS_SELECTED) != 0;
+            FillRect(di->hDC, &di->rcItem, selected ? g_accentBg : g_panelBg);
+            SetTextColor(di->hDC, RGB(212, 212, 212));
+            SetBkMode(di->hDC, TRANSPARENT);
+            std::string text;
+            if (di->itemData) text = (char*)di->itemData;
+            else {
+                char buf[260];
+                GetMenuStringA((HMENU)di->hwndItem, di->itemID, buf, sizeof buf, MF_BYCOMMAND);
+                text = buf;
+            }
+            RECT rc = di->rcItem;
+            rc.left += 8;
+            DrawTextA(di->hDC, text.c_str(), -1, &rc,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_EXPANDTABS);
+            return TRUE;
+        }
+        if (di->CtlType == ODT_BUTTON) {
+            bool selected = (di->itemState & ODS_SELECTED) != 0;
+            FillRect(di->hDC, &di->rcItem, selected ? g_accentBg : g_panelBg);
+            SetTextColor(di->hDC, RGB(212, 212, 212));
+            SetBkMode(di->hDC, TRANSPARENT);
+            char text[260];
+            GetWindowTextA(di->hwndItem, text, sizeof text);
+            DrawTextA(di->hDC, text, -1, &di->rcItem,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            return TRUE;
+        }
+        return FALSE;
     }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
@@ -774,6 +1269,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (g_font) DeleteObject(g_font);
         if (g_editBg) DeleteObject(g_editBg);
         if (g_panelBg) DeleteObject(g_panelBg);
+        if (g_accentBg) DeleteObject(g_accentBg);
         PostQuitMessage(0);
         return 0;
     }
@@ -799,6 +1295,12 @@ static int selfTest() {
     d.sources.push_back("C:\\drv\\drv.c");
     std::string dcmd = buildCommand(d, "C:\\cl\\cl.exe");
     if (dcmd.find("/kernel") == std::string::npos || dcmd.find("/subsystem:native") == std::string::npos) return 5;
+    std::string ask = copilotCommand("explain this", true);
+    if (ask.find("gh copilot explain") != 0) return 6;
+    std::string gs = gitCommand("status --short");
+    if (gs.find("git -C ") != 0 || gs.find("status --short") == std::string::npos) return 7;
+    std::string q = quoteArg("a \"quote\"");
+    if (q.find("\"") == std::string::npos) return 8;
     std::printf("mycl devenv selftest OK\n");
     return 0;
 }
@@ -806,6 +1308,7 @@ static int selfTest() {
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int cmdShow) {
     if (__argc >= 2 && std::strcmp(__argv[1], "--selftest") == 0)
         return selfTest();
+    g_richEd = LoadLibraryA("riched20.dll");
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof icc;
     icc.dwICC = ICC_TAB_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES;

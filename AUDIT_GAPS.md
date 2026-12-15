@@ -151,6 +151,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - `tools/start_devenv.bat` 启动；`devenv.exe --selftest` 验证项目解析与命令生成。
 - 这是轻量 VS 风格外壳，不是 Visual Studio 本体。
 
+## devenv 高亮 / 深色 / AI / Git
+- 编辑区改用 RichEdit20A + CHARFORMAT 着色，支持 C/C++ 词法高亮。
+- 全深色 UI：自绘菜单、按钮、标签页；编辑区、Output、AI 面板均为深色。
+- AI Agent 通过本机 `gh copilot suggest/explain` 桥接，未登录时由 CLI 报错。
+- Git 菜单/工具栏提供 Status、Commit、Push，基于 `git -C <repo>`；提交消息由内嵌输入窗口获取。
+- 不是 GitHub Copilot 插件本体或完整 IDE 服务；依赖本机 gh/git 安装与登录。
+
 ## 复现
 ```powershell
 cd mycl
