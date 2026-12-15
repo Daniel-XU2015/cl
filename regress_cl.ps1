@@ -195,6 +195,9 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     & (Join-Path $tc "link.exe") /OUT:tc.exe tc_b.obj tc.lib > $null 2>&1
     if (Test-Path tc.exe) { & .\tc.exe }
     Ok "toolchain cl/lib/link roundtrip" ((Test-Path tc.lib) -and (Test-Path tc.exe) -and ($LASTEXITCODE -eq 42))
+    Remove-Item tc.manifest, tc.rc, tc.asm, tc.idl, tc.sbr, tc.res, tc_mt.res, `
+               tc_ml.obj, tc.h, tc.bsc, tc_a.cpp, tc_b.cpp, tc_a.obj, tc_b.obj, `
+               tc.lib, tc.exe -ErrorAction SilentlyContinue
 }
 
 # --- driver safety: reject kernel images that use user-mode imports ---
