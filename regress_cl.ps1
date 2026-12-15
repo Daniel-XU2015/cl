@@ -190,6 +190,8 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     Ok "devenv syntax highlighting" ($devSrc -match "RICHEDIT_CLASSA" -and $devSrc -match "highlightCode")
     Ok "devenv dark theme" ($devSrc -match "ODT_MENU" -and $devSrc -match "NM_CUSTOMDRAW" -and $devSrc -match "RGB\(30, 30, 30\)")
     Ok "devenv AI and git commands" ($devSrc -match "gh copilot" -and $devSrc -match "git -C " -and $devSrc -match "commit -m")
+    Ok "devenv code completion" ($devSrc -match "completionCandidates" -and $devSrc -match "ID_COMPLETE" -and $devSrc -match "VK_SPACE" -and $devSrc -match "acceptCompletion")
+    Ok "devenv auto close pairs" ($devSrc -match "autoPair" -and $devSrc -match "close = '\)'" -and $devSrc -match "close = '\}'")
     if (Test-Path (Join-Path $PWD "tools\devenv.exe")) {
         & (Join-Path $PWD "tools\devenv.exe") --selftest > $null 2>&1
         Ok "desktop devenv selftest" ($LASTEXITCODE -eq 0)

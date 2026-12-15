@@ -158,6 +158,13 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - Git 菜单/工具栏提供 Status、Commit、Push，基于 `git -C <repo>`；提交消息由内嵌输入窗口获取。
 - 不是 GitHub Copilot 插件本体或完整 IDE 服务；依赖本机 gh/git 安装与登录。
 
+## devenv 代码自动补全
+- RichEdit 子类拦截键盘：Ctrl+Space 主动补全，输入两个标识符字符后自动弹窗。
+- 候选来自 C/C++ 关键字、类型、当前文档标识符、成员名与常用 API，去重排序。
+- Enter/Tab/双击接受补全；上下键选择，Esc 关闭。
+- 自动补齐成对括号、方括号、花括号、双引号和单引号；已有闭合符号时跳过。
+- 补全列表为深色自绘风格列表。
+
 ## 复现
 ```powershell
 cd mycl

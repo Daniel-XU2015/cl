@@ -35,12 +35,14 @@ struct Doc {
     int tab = -1;
     bool dirty = false;
     bool loading = false;
+    WNDPROC oldProc = nullptr;
 };
 
 static const char* kClassName = "MyclDevenvWindow";
 static const int ID_TAB = 10;
 static const int ID_TREE = 11;
 static const int ID_OUTPUT = 12;
+static const int ID_AC_LIST = 30;
 static const int ID_NEW_PROJECT = 101;
 static const int ID_NEW_SOURCE = 102;
 static const int ID_OPEN = 103;
@@ -59,6 +61,7 @@ static const int ID_AI_INSERT = 132;
 static const int ID_GIT_STATUS = 140;
 static const int ID_GIT_COMMIT = 141;
 static const int ID_GIT_PUSH = 142;
+static const int ID_COMPLETE = 150;
 static const int ID_INPUT_OK = 900;
 static const int ID_INPUT_CANCEL = 901;
 static const int ID_AI_PROMPT = 20;
@@ -82,6 +85,12 @@ static HWND g_inputEdit = nullptr;
 static bool g_inputDone = false;
 static std::string g_inputResult;
 static HMODULE g_richEd = nullptr;
+static HWND g_acList = nullptr;
+static std::vector<std::string> g_acItems;
+static size_t g_acStart = 0;
+static size_t g_acEnd = 0;
+static int g_acDoc = -1;
+static bool g_acVisible = false;
 static HFONT g_font = nullptr;
 static HBRUSH g_editBg = nullptr;
 static HBRUSH g_panelBg = nullptr;
@@ -95,6 +104,11 @@ static int g_active = -1;
 static std::string g_repo;
 static std::string g_cl;
 static std::string g_dumpbin;
+
+static int findDocByHwnd(HWND hwnd);
+static std::string editText(HWND edit);
+static void updateTabTitle(size_t i);
+static void setStatus(const std::string& text);
 
 static std::string lower(std::string s) {
     for (char& c : s) c = (char)std::tolower((unsigned char)c);
@@ -355,6 +369,194 @@ static void highlightCode(HWND edit) {
     InvalidateRect(edit, nullptr, TRUE);
 }
 
+static std::vector<std::string> completionCandidates(const std::string& source,
+                                                      const std::string& prefix,
+                                                      bool memberOnly) {
+    static const char* keywords[] = {
+        "auto","break","case","catch","char","class","const","constexpr","continue",
+        "default","delete","do","double","else","enum","explicit","extern","false",
+        "float","for","friend","if","inline","int","long","namespace","new","nullptr",
+        "operator","private","protected","public","return","short","signed","sizeof",
+        "static","struct","switch","template","this","throw","true","try","typedef",
+        "typename","union","unsigned","using","virtual","void","volatile","while",
+        "bool","concept","requires"
+    };
+    static const char* types[] = {
+        "string","wstring","vector","unordered_map","map","unique_ptr","shared_ptr",
+        "NTSTATUS","PVOID","ULONG","UNICODE_STRING","PDRIVER_OBJECT","WDFDRIVER",
+        "PWDFDEVICE_INIT","DWORD","HANDLE","BOOL","SIZE_T","GUID"
+    };
+    static const char* members[] = {
+        "length","size","empty","c_str","data","push_back","pop_back","clear",
+        "begin","end","find","insert","erase","resize","reserve","at","front","back",
+        "Length","MaximumLength","Buffer"
+    };
+    static const char* common[] = {
+        "printf","fprintf","malloc","free","memcpy","memset","strlen","strcmp",
+        "DbgPrint","RtlInitUnicodeString","WdfDriverCreate","STATUS_SUCCESS",
+        "main","DriverEntry"
+    };
+    std::vector<std::string> out;
+    auto add = [&](const std::string& value) {
+        if (value.empty()) return;
+        if (!prefix.empty() && lower(value).compare(0, prefix.size(), lower(prefix)) != 0) return;
+        if (std::find(out.begin(), out.end(), value) == out.end()) out.push_back(value);
+    };
+    if (memberOnly) {
+        for (const char* m : members) add(m);
+    } else {
+        for (const char* k : keywords) add(k);
+        for (const char* t : types) add(t);
+        for (const char* c : common) add(c);
+    }
+    size_t i = 0;
+    while (i < source.size()) {
+        unsigned char c = (unsigned char)source[i];
+        if (std::isalpha(c) || c == '_') {
+            size_t b = i;
+            while (i < source.size() && isIdentChar(source[i])) ++i;
+            std::string word = source.substr(b, i - b);
+            if (word.size() > prefix.size() || prefix.empty()) add(word);
+        } else {
+            ++i;
+        }
+    }
+    std::sort(out.begin(), out.end());
+    if (out.size() > 16) out.resize(16);
+    return out;
+}
+
+static bool completionPrefix(HWND edit, size_t& start, size_t& end, bool& memberOnly) {
+    DWORD caretDword = 0, stopDword = 0;
+    SendMessageA(edit, EM_GETSEL, (WPARAM)&caretDword, (LPARAM)&stopDword);
+    size_t caret = caretDword;
+    std::string text = editText(edit);
+    if (caret > text.size()) caret = text.size();
+    start = caret;
+    while (start > 0 && isIdentChar(text[start - 1])) --start;
+    end = caret;
+    memberOnly = false;
+    size_t j = start;
+    while (j > 0 && (text[j - 1] == ' ' || text[j - 1] == '\t')) --j;
+    if (j > 0 && text[j - 1] == '.') memberOnly = true;
+    if (j > 1 && text[j - 1] == '>' && text[j - 2] == '-') memberOnly = true;
+    if (j > 1 && text[j - 1] == ':' && text[j - 2] == ':') memberOnly = true;
+    return !memberOnly || end > start;
+}
+
+static void hideCompletion() {
+    if (g_acList) ShowWindow(g_acList, SW_HIDE);
+    g_acVisible = false;
+    g_acDoc = -1;
+}
+
+static void updateCompletion(HWND edit) {
+    if (!g_acList || !edit) return;
+    int doc = findDocByHwnd(edit);
+    if (doc < 0) { hideCompletion(); return; }
+    bool memberOnly = false;
+    size_t start = 0, end = 0;
+    if (!completionPrefix(edit, start, end, memberOnly)) { hideCompletion(); return; }
+    std::string prefix = editText(edit).substr(start, end - start);
+    if (!memberOnly && prefix.size() < 2) { hideCompletion(); return; }
+    g_acItems = completionCandidates(editText(edit), prefix, memberOnly);
+    if (g_acItems.empty()) { hideCompletion(); return; }
+    SendMessageA(g_acList, LB_RESETCONTENT, 0, 0);
+    for (const auto& item : g_acItems)
+        SendMessageA(g_acList, LB_ADDSTRING, 0, (LPARAM)item.c_str());
+    SendMessageA(g_acList, LB_SETCURSEL, 0, 0);
+    g_acStart = start;
+    g_acEnd = end;
+    g_acDoc = doc;
+    POINT pt;
+    SendMessageA(edit, EM_POSFROMCHAR, (WPARAM)end, (LPARAM)&pt);
+    ClientToScreen(edit, &pt);
+    int height = (int)g_acItems.size() * 18 + 6;
+    if (height > 240) height = 240;
+    SetWindowPos(g_acList, HWND_TOPMOST, pt.x, pt.y + 18, 260, height,
+                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    g_acVisible = true;
+}
+
+static void acceptCompletion(int index) {
+    if (!g_acVisible || g_acDoc < 0 || index < 0 ||
+        index >= (int)g_acItems.size() || g_acDoc >= (int)g_docs.size()) return;
+    HWND edit = g_docs[g_acDoc].edit;
+    SendMessageA(edit, EM_SETSEL, (WPARAM)g_acStart, (LPARAM)g_acEnd);
+    SendMessageA(edit, EM_REPLACESEL, TRUE, (LPARAM)g_acItems[index].c_str());
+    hideCompletion();
+    g_docs[g_acDoc].dirty = true;
+    updateTabTitle((size_t)g_acDoc);
+    highlightCode(edit);
+    setStatus("Completed: " + g_acItems[index]);
+}
+
+static bool autoPair(char c, char& open, char& close) {
+    open = 0; close = 0;
+    if (c == '(') { open = '('; close = ')'; return true; }
+    if (c == '[') { open = '['; close = ']'; return true; }
+    if (c == '{') { open = '{'; close = '}'; return true; }
+    if (c == '"') { open = '"'; close = '"'; return true; }
+    if (c == '\'') { open = '\''; close = '\''; return true; }
+    return false;
+}
+
+static LRESULT CALLBACK CodeEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    int docIndex = findDocByHwnd(hwnd);
+    WNDPROC old = (docIndex >= 0 && g_docs[docIndex].oldProc)
+        ? g_docs[docIndex].oldProc : DefWindowProcA;
+    if (msg == WM_KEYDOWN) {
+        if (g_acVisible && g_acDoc == docIndex) {
+            if (wParam == VK_DOWN || wParam == VK_UP) {
+                int cur = (int)SendMessageA(g_acList, LB_GETCURSEL, 0, 0);
+                int count = (int)SendMessageA(g_acList, LB_GETCOUNT, 0, 0);
+                cur += (wParam == VK_DOWN) ? 1 : -1;
+                if (cur < 0) cur = count - 1;
+                if (cur >= count) cur = 0;
+                SendMessageA(g_acList, LB_SETCURSEL, cur, 0);
+                return 0;
+            }
+            if (wParam == VK_RETURN || wParam == VK_TAB) {
+                acceptCompletion((int)SendMessageA(g_acList, LB_GETCURSEL, 0, 0));
+                return 0;
+            }
+            if (wParam == VK_ESCAPE) { hideCompletion(); return 0; }
+        }
+        if (wParam == VK_SPACE && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            updateCompletion(hwnd);
+            return 0;
+        }
+    }
+    if (msg == WM_CHAR) {
+        char c = (char)(wParam & 0xFF);
+        char open = 0, close = 0;
+        DWORD a = 0, b = 0;
+        SendMessageA(hwnd, EM_GETSEL, (WPARAM)&a, (LPARAM)&b);
+        std::string text = editText(hwnd);
+        if (autoPair(c, open, close)) {
+            if (a == b) {
+                if (a < text.size() && text[a] == close) {
+                    SendMessageA(hwnd, EM_SETSEL, (WPARAM)(a + 1), (LPARAM)(a + 1));
+                    return 0;
+                }
+                char pair[3] = { open, close, 0 };
+                SendMessageA(hwnd, EM_REPLACESEL, TRUE, (LPARAM)pair);
+                SendMessageA(hwnd, EM_SETSEL, (WPARAM)(a + 1), (LPARAM)(a + 1));
+                return 0;
+            }
+        }
+        if ((c == ')' || c == ']' || c == '}') && a == b && a < text.size() && text[a] == c) {
+            SendMessageA(hwnd, EM_SETSEL, (WPARAM)(a + 1), (LPARAM)(a + 1));
+            return 0;
+        }
+        LRESULT rc = CallWindowProcA(old, hwnd, msg, wParam, lParam);
+        if (std::isalnum((unsigned char)c) || c == '_' || c == '.' || c == '>')
+            updateCompletion(hwnd);
+        return rc;
+    }
+    return CallWindowProcA(old, hwnd, msg, wParam, lParam);
+}
+
 static std::string copilotCommand(const std::string& prompt, bool explain) {
     return std::string("gh copilot ") + (explain ? "explain " : "suggest ") + quoteArg(prompt);
 }
@@ -432,6 +634,12 @@ static int runProcessCapture(const std::string& command, std::string& output) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return (int)rc;
+}
+
+static int findDocByHwnd(HWND hwnd) {
+    for (size_t i = 0; i < g_docs.size(); ++i)
+        if (g_docs[i].edit == hwnd) return (int)i;
+    return -1;
 }
 
 static int findDocByPath(const std::string& path) {
@@ -537,6 +745,8 @@ static void openFile(const std::string& path, bool activate = true) {
     item.lParam = (LPARAM)doc.tab;
     TabCtrl_InsertItem(g_tab, doc.tab, &item);
     g_docs.push_back(doc);
+    g_docs.back().oldProc = (WNDPROC)SetWindowLongPtrA(
+        g_docs.back().edit, GWLP_WNDPROC, (LONG_PTR)CodeEditProc);
     if (activate) activateDoc((int)g_docs.size() - 1);
 }
 
@@ -668,6 +878,10 @@ static void closeCommand() {
         if (rc == IDCANCEL) return;
         if (rc == IDYES) saveDoc((size_t)g_active);
     }
+    if (g_docs[g_active].oldProc)
+        SetWindowLongPtrA(g_docs[g_active].edit, GWLP_WNDPROC,
+                          (LONG_PTR)g_docs[g_active].oldProc);
+    hideCompletion();
     DestroyWindow(g_docs[g_active].edit);
     g_docs.erase(g_docs.begin() + g_active);
     TabCtrl_DeleteAllItems(g_tab);
@@ -964,6 +1178,9 @@ static HMENU createMenu() {
     AppendMenuA(file, MF_SEPARATOR, 0, nullptr);
     addOwnMenuItem(file, ID_EXIT, "Exit");
 
+    HMENU edit = CreatePopupMenu();
+    addOwnMenuItem(edit, ID_COMPLETE, "Complete Code\tCtrl+Space");
+
     HMENU build = CreatePopupMenu();
     addOwnMenuItem(build, ID_BUILD, "Build\tF7");
     addOwnMenuItem(build, ID_REBUILD, "Clean");
@@ -984,6 +1201,7 @@ static HMENU createMenu() {
     addOwnMenuItem(help, ID_ABOUT, "About");
 
     addOwnPopup(menu, file, "File");
+    addOwnPopup(menu, edit, "Edit");
     addOwnPopup(menu, build, "Build");
     addOwnPopup(menu, ai, "AI Agent");
     addOwnPopup(menu, git, "Git");
@@ -1065,13 +1283,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 { FCONTROL, 'S', ID_SAVE },
                 { 0, VK_F5, ID_RUN },
                 { 0, VK_F7, ID_BUILD },
-                { FCONTROL, 'K', ID_AI_ASK }
+                { FCONTROL, 'K', ID_AI_ASK },
+                { FCONTROL, VK_SPACE, ID_COMPLETE }
             };
             g_accel = CreateAcceleratorTableA(accels, sizeof accels / sizeof accels[0]);
         }
         g_toolbar = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 100, 34, hwnd, nullptr, nullptr, nullptr);
         createToolbar(g_toolbar);
+        g_acList = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, "LISTBOX", "",
+            WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS,
+            0, 0, 260, 100, hwnd, (HMENU)(INT_PTR)ID_AC_LIST, nullptr, nullptr);
+        SendMessageA(g_acList, WM_SETFONT, (WPARAM)g_font, TRUE);
+        ShowWindow(g_acList, SW_HIDE);
         g_treeLabel = CreateWindowExA(0, "STATIC", " Solution Explorer",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 20, hwnd, nullptr, nullptr, nullptr);
         g_outputLabel = CreateWindowExA(0, "STATIC", " Output",
@@ -1126,6 +1350,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         layout();
         return 0;
     case WM_COMMAND:
+        if (LOWORD(wParam) == ID_AC_LIST && HIWORD(wParam) == LBN_DBLCLK) {
+            acceptCompletion((int)SendMessageA(g_acList, LB_GETCURSEL, 0, 0));
+            return 0;
+        }
         switch (LOWORD(wParam)) {
         case ID_NEW_PROJECT: newProject(); break;
         case ID_NEW_SOURCE: newSource(); break;
@@ -1146,6 +1374,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_GIT_STATUS: gitStatusCommand(); break;
         case ID_GIT_COMMIT: gitCommitCommand(); break;
         case ID_GIT_PUSH: gitPushCommand(); break;
+        case ID_COMPLETE:
+            if (g_active >= 0) updateCompletion(g_docs[g_active].edit);
+            break;
         case ID_ABOUT:
             MessageBoxA(hwnd, "mycl devenv\nOffline Visual Studio-style IDE\nPure Win32/C++",
                         "About", MB_ICONINFORMATION);
@@ -1251,6 +1482,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
         return FALSE;
     }
+    case WM_CTLCOLORLISTBOX:
+        SetTextColor((HDC)wParam, RGB(212, 212, 212));
+        SetBkColor((HDC)wParam, RGB(30, 30, 30));
+        return (LRESULT)g_editBg;
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         HDC hdc = (HDC)wParam;
@@ -1301,6 +1536,16 @@ static int selfTest() {
     if (gs.find("git -C ") != 0 || gs.find("status --short") == std::string::npos) return 7;
     std::string q = quoteArg("a \"quote\"");
     if (q.find("\"") == std::string::npos) return 8;
+    std::vector<std::string> candidates =
+        completionCandidates("int main(){ std::string s; static int value; }", "st", false);
+    bool hasStatic = false, hasString = false;
+    for (const auto& item : candidates) {
+        if (item == "static") hasStatic = true;
+        if (item == "string") hasString = true;
+    }
+    if (!hasStatic || !hasString) return 9;
+    char open = 0, close = 0;
+    if (!autoPair('(', open, close) || open != '(' || close != ')') return 10;
     std::printf("mycl devenv selftest OK\n");
     return 0;
 }
