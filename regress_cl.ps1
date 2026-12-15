@@ -203,6 +203,8 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     if (Test-Path $issPath) {
         $iss = Get-Content $issPath -Raw
         Ok "Inno Setup icon and associations" ($iss -match "SetupIconFile=\.\.\\icons\\VS1\.ico" -and $iss -match "mycl\.source" -and $iss -match "mycl\.project" -and $iss -match "mycl\.build" -and $iss -match "\[Icons\]")
+    $buildScript = Get-Content (Join-Path $PWD "tools\build_toolchain.ps1") -Raw
+    Ok "release staging configured" ($buildScript -match "releaseDir" -and $buildScript -match "stage release" -and $iss -match "OutputDir=\.\.\\release")
     } else { Ok "Inno Setup icon and associations" $false }
     Ok "icon files present" ((Test-Path (Join-Path $PWD "icons\VS1.ico")) -and (Test-Path (Join-Path $PWD "icons\VS2.ico")) -and (Test-Path (Join-Path $PWD "icons\VS3.ico")) -and (Test-Path (Join-Path $PWD "icons\VS4.ico")))
     if (Test-Path (Join-Path $PWD "tools\devenv.exe")) {

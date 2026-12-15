@@ -128,3 +128,30 @@ Headers:
 Set-Content (Join-Path $OutDir "README.txt") -Value $readme -Encoding utf8
 
 Write-Host "Toolchain written to $OutDir"
+
+Write-Host "== stage release =="
+$releaseDir = Join-Path $repo "release"
+New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+foreach ($dir in @("toolchain", "tools\ide_site", "icons")) {
+    Remove-Item (Join-Path $releaseDir $dir) -Recurse -Force -ErrorAction SilentlyContinue
+}
+foreach ($file in @("mycl.exe", "devenv.exe", "mycl_ide.exe",
+                    "start_devenv.bat", "start_ide.bat", "README.md", "LICENSE")) {
+    Remove-Item (Join-Path $releaseDir $file) -Force -ErrorAction SilentlyContinue
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir "toolchain\msvc-compat") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir "tools\ide_site") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $releaseDir "icons") | Out-Null
+Copy-Item (Join-Path $repo "mycl.exe") (Join-Path $releaseDir "mycl.exe") -Force
+Copy-Item (Join-Path $repo "tools\devenv.exe") (Join-Path $releaseDir "devenv.exe") -Force
+Copy-Item (Join-Path $repo "tools\mycl_ide.exe") (Join-Path $releaseDir "mycl_ide.exe") -Force
+Copy-Item (Join-Path $OutDir "*") (Join-Path $releaseDir "toolchain\msvc-compat") -Recurse -Force
+Copy-Item (Join-Path $repo "tools\ide_site\*") (Join-Path $releaseDir "tools\ide_site") -Recurse -Force
+Copy-Item (Join-Path $repo "icons\*.ico") (Join-Path $releaseDir "icons") -Force
+Copy-Item (Join-Path $repo "README.md") (Join-Path $releaseDir "README.md") -Force
+Copy-Item (Join-Path $repo "LICENSE") (Join-Path $releaseDir "LICENSE") -Force
+$releaseStartDevenv = "@echo off`r`ncd /d `"%~dp0`"`r`ndevenv.exe`r`n"
+$releaseStartIde = "@echo off`r`ncd /d `"%~dp0`"`r`nmycl_ide.exe`r`n"
+Set-Content (Join-Path $releaseDir "start_devenv.bat") -Value $releaseStartDevenv -Encoding ascii
+Set-Content (Join-Path $releaseDir "start_ide.bat") -Value $releaseStartIde -Encoding ascii
+Write-Host "Release staged to $releaseDir"

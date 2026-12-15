@@ -202,6 +202,11 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 找到时展开本地头文件；未找到时继续回退 src/mycl_wdk_shim.h。
 - 回归对三个头名分别用“本地宏存在”探针验证，避免误用 shim 仍编译通过。
 
+## release 产物目录
+- build_toolchain.ps1 构建完成后把可运行产物统一 stage 到 E:\cl\release。
+- release 包含编译器、两个 IDE、工具链目录、图标、Web IDE 站点、启动脚本与文档。
+- Inno Setup 从 release 读取文件，安装包输出到 release。
+
 ## 复现
 ```powershell
 cd mycl

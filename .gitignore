@@ -23,6 +23,7 @@ devsign_*
 *.log
 *.txt
 *.bmp
+/release/
 # Only stray root-level debug XML is excluded:
 /*.xml
 

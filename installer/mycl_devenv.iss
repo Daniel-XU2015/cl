@@ -15,7 +15,7 @@ AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\mycl devenv
 DefaultGroupName={#MyAppName}
-OutputDir=..\installer\output
+OutputDir=..\release
 OutputBaseFilename=mycl-devenv-setup
 SetupIconFile=..\icons\VS1.ico
 UninstallDisplayIcon={app}\icons\VS1.ico
@@ -35,13 +35,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: checked
 
 [Files]
-Source: "..\tools\devenv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
-Source: "..\mycl.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\toolchain\msvc-compat\*"; DestDir: "{app}\toolchain\msvc-compat"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\icons\*.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
-Source: "..\tools\ide_site\*"; DestDir: "{app}\tools\ide_site"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\tools\mycl_ide.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\release\devenv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "..\release\mycl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\release\toolchain\msvc-compat\*"; DestDir: "{app}\toolchain\msvc-compat"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\release\icons\*.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
+Source: "..\release\tools\ide_site\*"; DestDir: "{app}\tools\ide_site"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\release\mycl_ide.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\release\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Registry]
 ; VS1 - application ProgID (used by the shortcuts via SetupIconFile/IconFilename)

@@ -237,6 +237,14 @@ ISCC.exe installer\mycl_devenv.iss
 
 The script is configuration only; it was not executed as part of this build.
 
+### Release directory
+
+`powershell -ExecutionPolicy Bypass -File tools\build_toolchain.ps1` stages the
+runnable distribution under `release\`: `mycl.exe`, `devenv.exe`,
+`mycl_ide.exe`, `toolchain\msvc-compat\`, `icons\`, `tools\ide_site\`,
+launchers and documentation. Inno Setup reads from `release\` and writes the
+generated installer there as well.
+
 ### Self-hosting
 
 ```bat
@@ -253,7 +261,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 |-------|--------|
 | C++ feature audit (49 probes) | 49 / 49 |
 | Functional regression | 28 / 28 |
-| `cl` alias regression | 78 / 78 |
+| `cl` alias regression | 98 / 98 |
 | Concrete project acceptance | 7 / 7 |
 | Local IDE build/run API | pass |
 | Desktop devenv selftest | pass |
@@ -263,6 +271,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop IDE AI API key/edit/reset/completion | pass |
 | Desktop IDE Windows UI build | pass |
 | Inno Setup icon/association script | pass |
+| Release staging | pass |
 | Desktop IDE dark paint fix | pass |
 | Self-hosting | pass |
 | Local WDK headers | pass |
@@ -535,6 +544,13 @@ ISCC.exe installer\mycl_devenv.iss
 
 该脚本仅为配置，本次构建未执行安装器。
 
+### 发布目录
+
+执行 `powershell -ExecutionPolicy Bypass -File tools\build_toolchain.ps1` 后，
+可运行发布产物会统一放在 `release\`：`mycl.exe`、`devenv.exe`、
+`mycl_ide.exe`、`toolchain\msvc-compat\`、`icons\`、`tools\ide_site\`、
+启动脚本和文档。Inno Setup 也从 `release\` 读取文件，并将安装包输出到该目录。
+
 ### 自举
 
 ```bat
@@ -550,7 +566,7 @@ mycl.exe -make -f Makefile.self self
 |--------|------|
 | C++ 特性审计（49 个探针）| 49 / 49 |
 | 功能回归 | 28 / 28 |
-| `cl` 参数回归 | 78 / 78 |
+| `cl` 参数回归 | 98 / 98 |
 | 具体工程验收 | 7 / 7 |
 | 本地 IDE 构建/运行 API | 通过 |
 | 桌面 devenv 自检 | 通过 |
@@ -560,6 +576,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 IDE AI Key/改码/Reset/补全 | 通过 |
 | 桌面 IDE Windows UI 构建 | 通过 |
 | Inno Setup 图标/关联脚本 | 通过 |
+| Release 产物目录 | 通过 |
 | 桌面 IDE 深色绘制修复 | 通过 |
 | 自举 | 通过 |
 | 本地 WDK 头文件 | 通过 |
