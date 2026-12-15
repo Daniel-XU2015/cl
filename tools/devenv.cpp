@@ -113,6 +113,9 @@ static std::string g_templateName;
 static std::string g_inputResult;
 static HMODULE g_richEd = nullptr;
 static HICON g_appIcon = nullptr;
+static WNDPROC g_toolbarOldProc = nullptr;
+static WNDPROC g_aiButtonsOldProc = nullptr;
+static WNDPROC g_tabOldProc = nullptr;
 static HWND g_acList = nullptr;
 static std::vector<std::string> g_acItems;
 static size_t g_acStart = 0;
@@ -1160,7 +1163,7 @@ static const ProjectTemplate kTemplates[] = {
       "static const char kClassName[] = \"MyclWinUiWindow\";\n\n"
       "static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {\n"
       "    switch (msg) {\n"
-      "    case WM_COMMAND:/n"
+      "    case WM_COMMAND:\n"
       "        if (LOWORD(wParam) == IDM_EXIT) { DestroyWindow(hwnd); return 0; }\n"
       "        return 0;\n"
       "    case WM_PAINT: {\n"
@@ -1171,7 +1174,7 @@ static const ProjectTemplate kTemplates[] = {
       "        EndPaint(hwnd, &ps);\n"
       "        return 0;\n"
       "    }\n"
-      "    case WM_DESTROY:\n"
+      "    case WM_DESTROY:/n"
       "        PostQuitMessage(0);\n"
       "        return 0;\n"
       "    }\n"
@@ -2004,6 +2007,77 @@ static void layout() {
     }
 }
 
+static LRESULT CALLBACK ButtonBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_DRAWITEM) {
+        DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lParam;
+        if (di && di->CtlType == ODT_BUTTON) {
+            bool selected = (di->itemState & ODS_SELECTED) != 0;
+            FillRect(di->hDC, &di->rcItem, selected ? g_accentBg : g_panelBg);
+            SetTextColor(di->hDC, RGB(212, 212, 212));
+            SetBkMode(di->hDC, TRANSPARENT);
+            char text[260];
+            GetWindowTextA(di->hwndItem, text, sizeof text);
+            DrawTextA(di->hDC, text, -1, &di->rcItem,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            return TRUE;
+        }
+    }
+    if (msg == WM_ERASEBKGND) {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect((HDC)wParam, &rc, g_panelBg);
+        return 1;
+    }
+    WNDPROC old = (WNDPROC)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    return old ? CallWindowProcA(old, hwnd, msg, wParam, lParam)
+               : DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static void subclassButtonBar(HWND bar, WNDPROC& oldProc) {
+    if (!bar) return;
+    oldProc = (WNDPROC)SetWindowLongPtrA(bar, GWLP_WNDPROC, (LONG_PTR)ButtonBarProc);
+    SetWindowLongPtrA(bar, GWLP_USERDATA, (LONG_PTR)oldProc);
+}
+
+static LRESULT CALLBACK TabProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        FillRect(dc, &ps.rcPaint, g_panelBg);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(212, 212, 212));
+        int count = TabCtrl_GetItemCount(hwnd);
+        int selected = TabCtrl_GetCurSel(hwnd);
+        for (int i = 0; i < count; ++i) {
+            RECT itemRect;
+            if (!TabCtrl_GetItemRect(hwnd, i, &itemRect)) continue;
+            FillRect(dc, &itemRect, i == selected ? g_accentBg : g_panelBg);
+            TCITEMA item;
+            char text[260];
+            memset(&item, 0, sizeof item);
+            memset(text, 0, sizeof text);
+            item.mask = TCIF_TEXT;
+            item.pszText = text;
+            item.cchTextMax = sizeof text;
+            if (TabCtrl_GetItem(hwnd, i, &item))
+                DrawTextA(dc, text, -1, &itemRect,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    WNDPROC old = (WNDPROC)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    return old ? CallWindowProcA(old, hwnd, msg, wParam, lParam)
+               : DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static void subclassTab(HWND tab) {
+    if (!tab) return;
+    g_tabOldProc = (WNDPROC)SetWindowLongPtrA(tab, GWLP_WNDPROC, (LONG_PTR)TabProc);
+    SetWindowLongPtrA(tab, GWLP_USERDATA, (LONG_PTR)g_tabOldProc);
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
@@ -2030,6 +2104,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_toolbar = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
             0, 0, 100, 34, hwnd, nullptr, nullptr, nullptr);
         createToolbar(g_toolbar);
+        subclassButtonBar(g_toolbar, g_toolbarOldProc);
         g_acList = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, "LISTBOX", "",
             WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS,
             0, 0, 260, 100, hwnd, (HMENU)(INT_PTR)ID_AC_LIST, nullptr, nullptr);
@@ -2046,6 +2121,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_tab = CreateWindowExA(0, WC_TABCONTROLA, "",
             WS_CHILD | WS_VISIBLE | TCS_TABS | TCS_SINGLELINE, 0, 0, 100, 100,
             hwnd, (HMENU)(INT_PTR)ID_TAB, nullptr, nullptr);
+        subclassTab(g_tab);
         g_output = CreateWindowExA(0, "EDIT", "",
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
             WS_VSCROLL | WS_HSCROLL | ES_WANTRETURN, 0, 0, 100, 100, hwnd,
@@ -2081,6 +2157,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         addButton(g_aiButtons, "Explain", ID_AI_EXPLAIN, 70, 70);
         addButton(g_aiButtons, "Apply", ID_AI_APPLY, 144, 62);
         addButton(g_aiButtons, "Reset", ID_AI_RESET, 210, 62);
+        subclassButtonBar(g_aiButtons, g_aiButtonsOldProc);
         g_status = CreateWindowExA(0, "STATIC", "Ready",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 24, hwnd,
             nullptr, nullptr, nullptr);
@@ -2164,22 +2241,28 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         NMHDR* hdr = (NMHDR*)lParam;
         if (hdr->code == NM_CUSTOMDRAW && hdr->hwndFrom == g_tab) {
             NMCUSTOMDRAW* cd = (NMCUSTOMDRAW*)lParam;
-            if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-            if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
-                bool selected = (cd->uItemState & CDIS_SELECTED) != 0;
-                FillRect(cd->hdc, &cd->rc, selected ? g_accentBg : g_panelBg);
-                SetTextColor(cd->hdc, RGB(212, 212, 212));
+            if (cd->dwDrawStage == CDDS_PREPAINT) {
+                FillRect(cd->hdc, &cd->rc, g_panelBg);
                 SetBkMode(cd->hdc, TRANSPARENT);
-                TCITEMA item;
-                char text[260];
-                memset(&item, 0, sizeof item);
-                memset(text, 0, sizeof text);
-                item.mask = TCIF_TEXT;
-                item.pszText = text;
-                item.cchTextMax = sizeof text;
-                if (TabCtrl_GetItem(g_tab, (int)cd->dwItemSpec, &item))
-                    DrawTextA(cd->hdc, text, -1, &cd->rc,
-                              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SetTextColor(cd->hdc, RGB(212, 212, 212));
+                int count = TabCtrl_GetItemCount(g_tab);
+                int selected = TabCtrl_GetCurSel(g_tab);
+                for (int i = 0; i < count; ++i) {
+                    RECT itemRect;
+                    if (!TabCtrl_GetItemRect(g_tab, i, &itemRect)) continue;
+                    bool active = i == selected;
+                    FillRect(cd->hdc, &itemRect, active ? g_accentBg : g_panelBg);
+                    TCITEMA item;
+                    char text[260];
+                    memset(&item, 0, sizeof item);
+                    memset(text, 0, sizeof text);
+                    item.mask = TCIF_TEXT;
+                    item.pszText = text;
+                    item.cchTextMax = sizeof text;
+                    if (TabCtrl_GetItem(g_tab, i, &item))
+                        DrawTextA(cd->hdc, text, -1, &itemRect,
+                                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                }
                 return CDRF_SKIPDEFAULT;
             }
         }

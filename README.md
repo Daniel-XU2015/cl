@@ -261,6 +261,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop IDE AI API key/edit/reset/completion | pass |
 | Desktop IDE Windows UI build | pass |
 | Inno Setup icon/association script | pass |
+| Desktop IDE dark paint fix | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -555,6 +556,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 IDE AI Key/改码/Reset/补全 | 通过 |
 | 桌面 IDE Windows UI 构建 | 通过 |
 | Inno Setup 图标/关联脚本 | 通过 |
+| 桌面 IDE 深色绘制修复 | 通过 |
 | 自举 | 通过 |
 
 ```powershell

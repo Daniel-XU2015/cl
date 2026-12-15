@@ -198,6 +198,7 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     Ok "devenv AI completion" ($devSrc -match "AI Complete\.\.\." -and $devSrc -match "aiComplete" -and $devSrc -match "RGB\(150, 150, 150\)")
     Ok "devenv Windows UI build" ($devSrc -match "Windows UI Application" -and $devSrc -match "winLinkCommand" -and $devSrc -match "/SUBSYSTEM:WINDOWS" -and $devSrc -match "user32.lib" -and $devSrc -match "launchProcessDetached")
     Ok "devenv VS1 icon" ($devSrc -match "VS1\.ico" -and $devSrc -match "loadAppIcon")
+    Ok "devenv dark draw fix" ($devSrc -match "ButtonBarProc" -and $devSrc -match "TabProc" -and $devSrc -match "subclassTab" -and $devSrc -match "WM_PAINT")
     $issPath = Join-Path $PWD "installer\mycl_devenv.iss"
     if (Test-Path $issPath) {
         $iss = Get-Content $issPath -Raw

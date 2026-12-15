@@ -192,6 +192,11 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - VS2.ico 关联源码后缀，VS3.ico 关联项目/方案，VS4.ico 关联构建产物。
 - 安装结束创建 Start Menu 快捷方式与可选桌面快捷方式，均使用 VS1.ico。
 
+## devenv 深色绘制修复
+- 工具栏与 AI 按钮是子容器窗口，原 WM_DRAWITEM 未送达主窗口导致白底按钮；容器现在子类化后自绘。
+- 标签页正文由系统主题绘制为白色；现在接管 Tab 控件 WM_PAINT/WM_ERASEBKGND 并完全自绘深色背景与标签项。
+- 截图验证深色布局正常，无大面积白色区域。
+
 ## 复现
 ```powershell
 cd mycl
