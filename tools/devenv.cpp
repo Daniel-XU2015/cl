@@ -112,6 +112,7 @@ static bool g_templateDone = false;
 static std::string g_templateName;
 static std::string g_inputResult;
 static HMODULE g_richEd = nullptr;
+static HICON g_appIcon = nullptr;
 static HWND g_acList = nullptr;
 static std::vector<std::string> g_acItems;
 static size_t g_acStart = 0;
@@ -1170,7 +1171,7 @@ static const ProjectTemplate kTemplates[] = {
       "        EndPaint(hwnd, &ps);\n"
       "        return 0;\n"
       "    }\n"
-      "    case WM_DESTROY:/n"
+      "    case WM_DESTROY:\n"
       "        PostQuitMessage(0);\n"
       "        return 0;\n"
       "    }\n"
@@ -2351,9 +2352,28 @@ static int selfTest() {
     return 0;
 }
 
+static HICON loadAppIcon() {
+    char exe[MAX_PATH];
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string dir = pathDir(exe);
+    std::vector<std::string> candidates;
+    candidates.push_back(dir);
+    candidates.push_back(pathDir(dir));
+    candidates.push_back(pathDir(pathDir(dir)));
+    for (const auto& candidate : candidates) {
+        std::string path = joinPath(candidate, "icons\\VS1.ico");
+        if (!fileExists(path)) continue;
+        HICON icon = (HICON)LoadImageA(nullptr, path.c_str(), IMAGE_ICON,
+                                       0, 0, LR_LOADFROMFILE);
+        if (icon) return icon;
+    }
+    return LoadIcon(nullptr, IDI_APPLICATION);
+}
+
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int cmdShow) {
     if (__argc >= 2 && std::strcmp(__argv[1], "--selftest") == 0)
         return selfTest();
+    g_appIcon = loadAppIcon();
     g_richEd = LoadLibraryA("riched20.dll");
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof icc;
@@ -2365,7 +2385,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int cmdShow) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+    wc.hIcon = g_appIcon;
+    wc.hIconSm = g_appIcon;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = kClassName;
     RegisterClassExA(&wc);

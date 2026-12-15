@@ -221,6 +221,20 @@ document tabs, code editor, Output pane, and status bar. It supports:
 This is a lightweight Visual Studio-style shell, not Visual Studio itself.
 The project format and editor are mycl-specific.
 
+### Inno Setup installer
+
+An Inno Setup script is provided at `installer/mycl_devenv.iss`. It installs
+`devenv.exe`, the toolchain and the four icon files; registers file
+associations with `VS1.ico` for the application, `VS2.ico` for source files,
+`VS3.ico` for project files and `VS4.ico` for build artifacts; and creates
+Start Menu and optional desktop shortcuts with `VS1.ico`.
+
+```bat
+ISCC.exe installer\mycl_devenv.iss
+```
+
+The script is configuration only; it was not executed as part of this build.
+
 ### Self-hosting
 
 ```bat
@@ -246,6 +260,7 @@ self-hosting and generation-2 fixed-point detection are not shipped.
 | Desktop IDE project templates | pass |
 | Desktop IDE AI API key/edit/reset/completion | pass |
 | Desktop IDE Windows UI build | pass |
+| Inno Setup icon/association script | pass |
 | Self-hosting | pass |
 
 Run them yourself:
@@ -289,6 +304,8 @@ See [`AUDIT_GAPS.md`](AUDIT_GAPS.md) for the detailed, up-to-date list.
 | `tools/start_ide.bat` | Web IDE launcher |
 | `tools/devenv.cpp` | Desktop IDE source |
 | `tools/start_devenv.bat` | Desktop IDE launcher |
+| `installer/mycl_devenv.iss` | Inno Setup installer script |
+| `icons/VS1.ico` | Application and shortcut icon |
 | `toolchain/msvc-compat/` | Generated tool-name compatibility surface |
 | `AUDIT_GAPS.md` | Capability audit and known limitations |
 
@@ -500,6 +517,19 @@ tools\start_devenv.bat
 这是轻量级 Visual Studio 风格外壳，不是 Visual Studio 本身；项目格式和编辑器
 都是 mycl 自有实现。
 
+### Inno Setup 安装包
+
+安装脚本位于 `installer/mycl_devenv.iss`。它安装 `devenv.exe`、工具链和四个
+图标文件；使用 `VS1.ico` 作为程序与快捷方式图标，`VS2.ico` 关联源码，
+`VS3.ico` 关联项目/方案，`VS4.ico` 关联构建产物；并在开始菜单和桌面
+（可选）创建快捷方式。
+
+```bat
+ISCC.exe installer\mycl_devenv.iss
+```
+
+该脚本仅为配置，本次构建未执行安装器。
+
 ### 自举
 
 ```bat
@@ -524,6 +554,7 @@ mycl.exe -make -f Makefile.self self
 | 桌面 IDE 项目模板 | 通过 |
 | 桌面 IDE AI Key/改码/Reset/补全 | 通过 |
 | 桌面 IDE Windows UI 构建 | 通过 |
+| Inno Setup 图标/关联脚本 | 通过 |
 | 自举 | 通过 |
 
 ```powershell
@@ -562,6 +593,8 @@ placement `new`、`typeid().name()`、跨帧异常展开。详见 [`AUDIT_GAPS.m
 | `tools/start_ide.bat` | Web IDE 启动脚本 |
 | `tools/devenv.cpp` | 桌面 IDE 源码 |
 | `tools/start_devenv.bat` | 桌面 IDE 启动脚本 |
+| `installer/mycl_devenv.iss` | Inno Setup 安装包脚本 |
+| `icons/VS1.ico` | 程序与快捷方式图标 |
 | `toolchain/msvc-compat/` | 生成的工具名兼容目录 |
 | `AUDIT_GAPS.md` | 能力审计与已知限制 |
 

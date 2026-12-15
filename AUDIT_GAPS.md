@@ -186,6 +186,12 @@ placement_new / rtti_typeid 均已返回 42，审计 49/49。
 - 链接 user32/gdi32/comctl32/shell32；GUI 程序使用独立进程异步启动。
 - 实测生成 ui.exe 并以窗口标题 "mycl Windows UI" 启动成功。
 
+## Inno Setup 图标与关联
+- installer/mycl_devenv.iss 仅为配置，本次未执行安装器。
+- VS1.ico 用于安装程序、devenv 窗口和快捷方式。
+- VS2.ico 关联源码后缀，VS3.ico 关联项目/方案，VS4.ico 关联构建产物。
+- 安装结束创建 Start Menu 快捷方式与可选桌面快捷方式，均使用 VS1.ico。
+
 ## 复现
 ```powershell
 cd mycl

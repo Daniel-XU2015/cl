@@ -197,6 +197,13 @@ if (Test-Path (Join-Path $tc "cl.exe")) {
     Ok "devenv AI edits" ($devSrc -match "AiEditRecord" -and $devSrc -match "CFE_ITALIC" -and $devSrc -match "RGB\(198, 255, 198\)" -and $devSrc -match "aiReset")
     Ok "devenv AI completion" ($devSrc -match "AI Complete\.\.\." -and $devSrc -match "aiComplete" -and $devSrc -match "RGB\(150, 150, 150\)")
     Ok "devenv Windows UI build" ($devSrc -match "Windows UI Application" -and $devSrc -match "winLinkCommand" -and $devSrc -match "/SUBSYSTEM:WINDOWS" -and $devSrc -match "user32.lib" -and $devSrc -match "launchProcessDetached")
+    Ok "devenv VS1 icon" ($devSrc -match "VS1\.ico" -and $devSrc -match "loadAppIcon")
+    $issPath = Join-Path $PWD "installer\mycl_devenv.iss"
+    if (Test-Path $issPath) {
+        $iss = Get-Content $issPath -Raw
+        Ok "Inno Setup icon and associations" ($iss -match "SetupIconFile=\.\.\\icons\\VS1\.ico" -and $iss -match "mycl\.source" -and $iss -match "mycl\.project" -and $iss -match "mycl\.build" -and $iss -match "\[Icons\]")
+    } else { Ok "Inno Setup icon and associations" $false }
+    Ok "icon files present" ((Test-Path (Join-Path $PWD "icons\VS1.ico")) -and (Test-Path (Join-Path $PWD "icons\VS2.ico")) -and (Test-Path (Join-Path $PWD "icons\VS3.ico")) -and (Test-Path (Join-Path $PWD "icons\VS4.ico")))
     if (Test-Path (Join-Path $PWD "tools\devenv.exe")) {
         & (Join-Path $PWD "tools\devenv.exe") --selftest > $null 2>&1
         Ok "desktop devenv selftest" ($LASTEXITCODE -eq 0)
